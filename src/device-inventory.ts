@@ -267,19 +267,22 @@ export async function listDeviceFilters(
 /**
  * Devices matching a device filter, account-wide or within one site, up to
  * `max`. Full device records, as datto_list_devices returns without a filter.
+ * `truncated` is set when the page cap stopped the read before `max` was
+ * reached and Datto still had more devices.
  */
 export async function listDevicesByFilter(
   creds: DattoCredentials,
   filterId: number,
   max: number,
   siteUid?: string
-): Promise<unknown[]> {
+): Promise<{ devices: unknown[]; truncated?: { read: number; totalCount?: number } }> {
   const base = siteUid ? `/v2/site/${encodeURIComponent(siteUid)}/devices` : "/v2/account/devices";
-  const { items } = await readPages<unknown>(
+  const { items, totalCount, truncated } = await readPages<unknown>(
     creds,
     `${base}?filterId=${encodeURIComponent(String(filterId))}&max=${Math.min(PAGE_SIZE, max)}`,
     "devices",
     (rows) => rows.length >= max
   );
-  return items.slice(0, max);
+  const devices = items.slice(0, max);
+  return truncated ? { devices, truncated: { read: devices.length, totalCount } } : { devices };
 }

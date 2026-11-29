@@ -212,6 +212,18 @@ describe("datto_list_devices with filterId", () => {
     expect(out).toEqual([{ uid: "d9" }]);
   });
 
+  it("says so when the page cap stops the read before max", async () => {
+    // Every page points at another: the read stops at the 20-page cap.
+    stubFetch((url) =>
+      url.startsWith(`${API}/v2/account/devices?filterId=7`)
+        ? page("devices", Array.from({ length: 250 }, (_, i) => ({ uid: `d${i}` })), 6000, `${API}/v2/account/devices?filterId=7&max=250&n=${Math.random()}`)
+        : undefined
+    );
+    const out = await result(await call("datto_list_devices", { filterId: 7, max: 6000 }), true);
+    expect(out.devices).toHaveLength(5000);
+    expect(out.notes[0]).toContain("Stopped after 5000 of 6000 matching devices");
+  });
+
   it("refuses a filterId that is not a positive whole number", async () => {
     const seen = stubFetch(() => undefined);
     expect(await errorText(await call("datto_list_devices", { filterId: -1 }))).toContain("filterId must be a positive");

@@ -533,7 +533,7 @@ export function createMcpServer(
               filterId: {
                 type: "number",
                 description:
-                  "Optional. Only devices matching this device filter (the numeric id from datto_list_device_filters). With siteUid, only that site's matching devices.",
+                  "Optional. Only devices matching this device filter (the numeric id from datto_list_device_filters). With siteUid, only that site's matching devices. If more than 5000 devices match and max asks for more, the result is { devices, notes } saying it was cut short.",
               },
               max: {
                 type: "number",
@@ -1172,11 +1172,21 @@ export function createMcpServer(
           // so there is no site prompt.
           if (params.filterId !== undefined) {
             const filterId = requireFilterId(params.filterId);
-            const devices = await listDevicesByFilter(creds, filterId, max, siteUid?.trim() || undefined);
+            const { devices, truncated } = await listDevicesByFilter(creds, filterId, max, siteUid?.trim() || undefined);
+            const redacted = redactUdfs(devices, hiddenUdfKeys());
+            // Normally the same bare array as the unfiltered list. Past the
+            // page cap (thousands of devices) the result says so rather than
+            // silently returning fewer than were asked for.
+            const payload = truncated
+              ? {
+                  devices: redacted,
+                  notes: [
+                    `Stopped after ${truncated.read} of ${truncated.totalCount ?? "more"} matching devices (the per-call page limit). Narrow the filter or add siteUid to see the rest.`,
+                  ],
+                }
+              : redacted;
             return {
-              content: [
-                { type: "text", text: JSON.stringify(redactUdfs(devices, hiddenUdfKeys()), null, 2) },
-              ],
+              content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
             };
           }
 
