@@ -144,7 +144,7 @@ Write tools are sent to Datto exactly once: a 429, an IP block, a 5xx or a 401 i
 
 | Tool | Description | Read-only |
 |------|-------------|-----------|
-| `datto_list_devices` | List devices with optional site filter | Yes |
+| `datto_list_devices` | List devices with optional site filter and device filter (`filterId` from `datto_list_device_filters`) | Yes |
 | `datto_find_device` | Find a device by hostname (exact or partial match) and resolve its UID | Yes |
 | `datto_get_device` | Get device details by UID | Yes |
 | `datto_list_alerts` | List open alerts with optional site filter | Yes |
@@ -164,6 +164,8 @@ Write tools are sent to Datto exactly once: a 429, an IP block, a 5xx or a 401 i
 | `datto_list_device_jobs` | List recent job runs on a device (newest first, optional date window and name filter) to find a job UID for the job tools above. Needs the API user's Audit: View permission | Yes |
 | `datto_list_activity_logs` | Search the account Activity Log: logins and other user activity, jobs, device moves, remote sessions. Filter by user (name or userId), entity, category, action, site, hostname and date range (default last 7 days, up to 180); continue with `nextCursor`. User activity needs the API user's Administrator security level | Yes |
 | `datto_get_device_audit` | Get device audit data (full or software only) | Yes |
+| `datto_list_device_software` | A device's audited software (name and version), every page read, optionally by name substring; continue with `nextOffset` | Yes |
+| `datto_list_device_filters` | Default and custom device filters, plus a site's filters with `siteUid`; optional name substring. Ids work as `filterId` on `datto_list_devices` | Yes |
 | `datto_get_device_patches` | Get Windows patch installation status for a device | Yes |
 | `datto_get_site_patches` | Get Windows patch installation status across all devices in a site | Yes |
 | `datto_site_hardware` | Manufacturer, model and serial number of the devices in one site (reads each device audit, paced for the rate limit; up to 100 devices per call, continue with `nextOffset`) | Yes |

@@ -36,6 +36,7 @@ describe("UNTRUSTED_CONTENT_TOOLS", () => {
       "datto_get_device_audit",
       "datto_list_device_jobs",
       "datto_list_activity_logs",
+      "datto_list_device_software",
     ]) {
       expect(UNTRUSTED_CONTENT_TOOLS.has(name)).toBe(true);
     }
@@ -52,6 +53,7 @@ describe("UNTRUSTED_CONTENT_TOOLS", () => {
       "datto_resolve_alert",
       "datto_get_device_patches",
       "datto_get_site_patches",
+      "datto_list_device_filters",
     ]) {
       expect(UNTRUSTED_CONTENT_TOOLS.has(name)).toBe(false);
     }

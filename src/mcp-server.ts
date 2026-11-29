@@ -36,6 +36,15 @@ import { ALERT_CARD_HTML } from "./generated/alert-card-html.js";
 import { getDevicePatches, getSitePatches } from "./patches.js";
 import { listDeviceJobs } from "./device-jobs.js";
 import {
+  DEFAULT_MAX_SOFTWARE,
+  FILTER_SCOPES,
+  MAX_MAX_SOFTWARE,
+  listDeviceFilters,
+  listDeviceSoftware,
+  listDevicesByFilter,
+  requireFilterId,
+} from "./device-inventory.js";
+import {
   ACTIVITY_RETENTION_DAYS,
   DEFAULT_ACTIVITY_LOOKBACK_DAYS,
   DEFAULT_MAX_ACTIVITIES,
@@ -511,7 +520,7 @@ export function createMcpServer(
         {
           name: "datto_list_devices",
           description:
-            "List all devices in Datto RMM. Can filter by site. To look up a single device by hostname, use datto_find_device instead.",
+            "List all devices in Datto RMM. Can filter by site, and by a device filter (filterId from datto_list_device_filters). To look up a single device by hostname, use datto_find_device instead.",
           annotations: { readOnlyHint: true },
           inputSchema: {
             type: "object",
@@ -520,6 +529,11 @@ export function createMcpServer(
                 type: "string",
                 description:
                   "Filter devices by site UID (optional - if omitted, returns all devices)",
+              },
+              filterId: {
+                type: "number",
+                description:
+                  "Optional. Only devices matching this device filter (the numeric id from datto_list_device_filters). With siteUid, only that site's matching devices. If more than 5000 devices match and max asks for more, the result is { devices, notes } saying it was cut short.",
               },
               max: {
                 type: "number",
@@ -986,6 +1000,52 @@ export function createMcpServer(
           },
         },
         {
+          name: "datto_list_device_software",
+          description:
+            "List the software Datto RMM has audited on one device (name and version), optionally narrowed by a case-insensitive part of the name, e.g. \"chrome\" or \"Visual C++\". " +
+            `Returns up to max entries (default ${DEFAULT_MAX_SOFTWARE}, max ${MAX_MAX_SOFTWARE}); when the result has nextOffset, call again with that offset to continue. ` +
+            "Only for the \"device\" device class (Windows/macOS/Linux agents), not ESXi hosts, printers or network devices. If you only have a hostname, call datto_find_device first.",
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: "object",
+            properties: {
+              deviceUid: { type: "string", description: "The device UID" },
+              name: {
+                type: "string",
+                description: "Case-insensitive part of the software name. Matched across all of the device's software before max is applied.",
+              },
+              offset: { type: "number", description: "Skip this many matching entries (default 0)", default: 0 },
+              max: {
+                type: "number",
+                description: `Maximum entries to return (default ${DEFAULT_MAX_SOFTWARE}, max ${MAX_MAX_SOFTWARE})`,
+                default: DEFAULT_MAX_SOFTWARE,
+              },
+            },
+            required: ["deviceUid"],
+          },
+        },
+        {
+          name: "datto_list_device_filters",
+          description:
+            "List Datto RMM device filters: default (built-in) and custom filters, and a site's own filters when siteUid is given. " +
+            "Each has an id, name, description, type (rmm_default, custom or site) and lastUpdated. " +
+            "Pass an id as filterId to datto_list_devices to list the devices matching that filter.",
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: "object",
+            properties: {
+              scope: {
+                type: "string",
+                enum: [...FILTER_SCOPES],
+                description: "all (default; site filters only with siteUid), default, custom or site (needs siteUid).",
+                default: "all",
+              },
+              siteUid: { type: "string", description: "Site UID, to include that site's filters." },
+              name: { type: "string", description: "Case-insensitive part of the filter name." },
+            },
+          },
+        },
+        {
           name: "datto_get_device_patches",
           description:
             "Get Windows patch installation status for a device - per-patch installed/missing/pending status, severity, reboot requirement, and KB article",
@@ -1103,9 +1163,32 @@ export function createMcpServer(
       try {
       switch (name) {
         case "datto_list_devices": {
-          const params = args as { siteUid?: string; max?: number };
+          const params = args as { siteUid?: string; filterId?: number; max?: number };
           const max = params.max || 50;
           let siteUid = params.siteUid;
+
+          // The SDK's device lists drop filterId, so a filtered list is read
+          // directly (see device-inventory.ts). The filter already narrows it,
+          // so there is no site prompt.
+          if (params.filterId !== undefined) {
+            const filterId = requireFilterId(params.filterId);
+            const { devices, truncated } = await listDevicesByFilter(creds, filterId, max, siteUid?.trim() || undefined);
+            const redacted = redactUdfs(devices, hiddenUdfKeys());
+            // Normally the same bare array as the unfiltered list. Past the
+            // page cap (thousands of devices) the result says so rather than
+            // silently returning fewer than were asked for.
+            const payload = truncated
+              ? {
+                  devices: redacted,
+                  notes: [
+                    `Stopped after ${truncated.read} of ${truncated.totalCount ?? "more"} matching devices (the per-call page limit). Narrow the filter or add siteUid to see the rest.`,
+                  ],
+                }
+              : redacted;
+            return {
+              content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+            };
+          }
 
           // If no site filter, ask the user if they want to narrow by site
           if (!siteUid) {
@@ -1585,6 +1668,17 @@ export function createMcpServer(
               { type: "text", text: JSON.stringify(audit ?? {}, null, 2) },
             ],
           };
+        }
+
+        // Read directly: the SDK reads only the first page (device-inventory.ts).
+        case "datto_list_device_software": {
+          const result = await listDeviceSoftware(creds, (args ?? {}) as Record<string, unknown>);
+          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        }
+
+        case "datto_list_device_filters": {
+          const result = await listDeviceFilters(creds, (args ?? {}) as Record<string, unknown>);
+          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
         }
 
         // Not wrapped by the SDK yet (see src/patches.ts's header comment) -
