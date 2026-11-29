@@ -78,6 +78,8 @@ const REASONS: Record<string, string> = {
     "Hostnames, job names and the details of each entry (file names, session names, end-user names) are set on or by the device or the people using it, so a compromised endpoint can shape this text to look like an instruction.",
   datto_list_device_jobs:
     "Job names can embed the device's hostname (Datto names quick jobs \"QuickJob running component X on device <hostname>\"), and a compromised endpoint can name itself anything, including text designed to look like an instruction.",
+  datto_list_device_software:
+    "Software names and versions come from whatever is actually installed on the device, including malware that names itself deceptively — this is what the endpoint reports about itself, not a vetted source.",
 };
 
 const DEFAULT_REASON =
@@ -112,6 +114,8 @@ const DEFAULT_REASON =
  *   missing/installed, but it cannot rewrite the vendor-authored title
  *   text. Considered explicitly per the spec's prompt and excluded on that
  *   basis, not overlooked.
+ * - `datto_list_device_filters`: filter names and descriptions are entered
+ *   by the MSP in the Datto RMM portal, like site names.
  */
 export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   "datto_list_devices",
@@ -125,6 +129,7 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   "datto_get_job_stderr",
   "datto_list_device_jobs",
   "datto_list_activity_logs",
+  "datto_list_device_software",
 ]);
 
 /** `DATTO_UNTRUSTED_MARKERS=off` (case-insensitive) disables wrapping. */
