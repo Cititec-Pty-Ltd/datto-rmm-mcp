@@ -164,6 +164,9 @@ function createClient(creds: DattoCredentials): DattoRmmClient {
 // Helper to collect items from async iterator
 // ---------------------------------------------------------------------------
 
+/** The most alerts datto_list_alerts returns in one call (resolved history can be large). */
+const MAX_ALERTS = 1000;
+
 async function collectItems<T>(
   iterable: AsyncIterable<T>,
   max: number
@@ -594,19 +597,29 @@ export function createMcpServer(
         },
         {
           name: "datto_list_alerts",
-          description: "List open alerts. Can filter by site.",
+          description: "List open alerts (default) or resolved alerts, for the account, one site or one device. Resolved alerts are the history: use them to find noisy, recurring or self-resolving alerts (timestamp, resolvedAt, alertMonitorInfo and the device). Newest data first is not guaranteed; set max high enough for the period you need.",
           annotations: { readOnlyHint: true },
           inputSchema: {
             type: "object",
             properties: {
+              status: {
+                type: "string",
+                enum: ["open", "resolved"],
+                description: "open (default) = current alerts; resolved = alert history",
+                default: "open",
+              },
               siteUid: {
                 type: "string",
                 description:
                   "Filter alerts by site UID (optional - if omitted, returns all account alerts)",
               },
+              deviceUid: {
+                type: "string",
+                description: "Alerts of one device (its UID). Not together with siteUid.",
+              },
               max: {
                 type: "number",
-                description: "Maximum number of results (default: 50)",
+                description: `Maximum number of results (default: 50, at most ${MAX_ALERTS})`,
                 default: 50,
               },
             },
@@ -1299,12 +1312,21 @@ export function createMcpServer(
         }
 
         case "datto_list_alerts": {
-          const params = args as { siteUid?: string; max?: number };
-          const max = params.max || 50;
+          const params = args as { siteUid?: string; deviceUid?: string; status?: string; max?: number };
+          const status = params.status ?? "open";
+          if (status !== "open" && status !== "resolved") {
+            throw new Error(`status must be "open" or "resolved", not ${JSON.stringify(params.status)}`);
+          }
+          if (params.siteUid && params.deviceUid) {
+            throw new Error("Give siteUid or deviceUid, not both (a device belongs to one site).");
+          }
+          const requested = Math.floor(Number(params.max) || 50);
+          const max = Math.max(1, Math.min(requested, MAX_ALERTS));
           let siteUid = params.siteUid;
+          const deviceUid = params.deviceUid;
 
-          // If no site filter, ask the user if they want to narrow by site
-          if (!siteUid) {
+          // If no site or device filter, ask the user if they want to narrow by site
+          if (!siteUid && !deviceUid) {
             const siteFilter = await elicitSelection(
               "Listing all open alerts can return many results. Would you like to filter by a specific site?",
               "site",
@@ -1326,11 +1348,17 @@ export function createMcpServer(
             }
           }
 
+          const resolved = status === "resolved";
           let alerts;
-          if (siteUid) {
-            alerts = await collectItems(client.sites.alertsOpenAll(siteUid), max);
+          if (deviceUid) {
+            alerts = await collectItems(
+              resolved ? client.devices.alertsResolvedAll(deviceUid) : client.devices.alertsOpenAll(deviceUid), max);
+          } else if (siteUid) {
+            alerts = await collectItems(
+              resolved ? client.sites.alertsResolvedAll(siteUid) : client.sites.alertsOpenAll(siteUid), max);
           } else {
-            alerts = await collectItems(client.account.alertsOpenAll(), max);
+            alerts = await collectItems(
+              resolved ? client.account.alertsResolvedAll() : client.account.alertsOpenAll(), max);
           }
 
           return {
