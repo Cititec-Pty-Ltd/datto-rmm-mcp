@@ -33,7 +33,13 @@ import {
   buildAlertCard,
 } from "./alert-card.js";
 import { ALERT_CARD_HTML } from "./generated/alert-card-html.js";
-import { getDevicePatches, getSitePatches } from "./patches.js";
+import { PLATFORM_URLS, getDevicePatches, getSitePatches } from "./patches.js";
+import {
+  cachedClient,
+  credentialCacheKey,
+  getComponentCatalogue,
+  type CatalogueRead,
+} from "./component-catalogue.js";
 import { listDeviceJobs } from "./device-jobs.js";
 import {
   DEFAULT_MAX_SOFTWARE,
@@ -149,15 +155,28 @@ export function resolveGatewayCredentials(
   };
 }
 
+/** The cache key for this credential set (a hash; see component-catalogue.ts). */
+function cacheKeyFor(creds: DattoCredentials): string {
+  return credentialCacheKey(creds, PLATFORM_URLS[creds.platform]);
+}
+
+/**
+ * The SDK client for this credential set, reused across tool calls so its
+ * OAuth token is fetched once and refreshed near expiry, not on every call.
+ */
 function createClient(creds: DattoCredentials): DattoRmmClient {
-  return new DattoRmmClient({
-    apiKey: creds.apiKey,
-    apiSecretKey: creds.apiSecretKey,
-    platform: creds.platform,
-    // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
-    // when requests continue after one. Older SDKs retry 3 times by default.
-    rateLimit: { maxRetries: 0 },
-  });
+  return cachedClient(
+    cacheKeyFor(creds),
+    () =>
+      new DattoRmmClient({
+        apiKey: creds.apiKey,
+        apiSecretKey: creds.apiSecretKey,
+        platform: creds.platform,
+        // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
+        // when requests continue after one. Older SDKs retry 3 times by default.
+        rateLimit: { maxRetries: 0 },
+      })
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -350,17 +369,38 @@ function isNotFound(error: unknown): boolean {
 }
 
 /**
- * The component with this UID from the account catalogue. A quick job can
- * only run a component found here, so no free-form script can be sent.
- * Reads the catalogue page by page and stops at the match.
+ * The component with this UID from the account catalogue, with the quick
+ * job's variables checked against what it declares. A quick job can only run
+ * a component found here, so no free-form script can be sent.
+ *
+ * The catalogue is cached for an hour (component-catalogue.ts). When the
+ * cached copy lacks the component, or its variables do not match it, the
+ * catalogue is read once more, fresh, so a component added or changed within
+ * the hour is still found; a real miss still fails as before.
  */
-async function findComponent(client: DattoRmmClient, componentUid: string): Promise<Component> {
-  for await (const component of client.account.componentsAll()) {
-    if (component.uid === componentUid) return component;
+async function resolveQuickJobComponent(
+  client: DattoRmmClient,
+  creds: DattoCredentials,
+  componentUid: string,
+  variables: unknown
+): Promise<{ component: Component; variables: { name: string; value: string }[] }> {
+  const key = cacheKeyFor(creds);
+  const attempt = (catalogue: CatalogueRead) => {
+    const component = catalogue.components.find((c) => c.uid === componentUid);
+    if (!component) {
+      throw new WriteValidationError(
+        `No component with UID ${componentUid} in this account. Find one with datto_list_components. Nothing was run.`
+      );
+    }
+    return { component, variables: validateQuickJobVariables(variables, component as RawComponent) };
+  };
+  const catalogue = await getComponentCatalogue(client, key);
+  try {
+    return attempt(catalogue);
+  } catch (error) {
+    if (!(error instanceof WriteValidationError) || !catalogue.cached) throw error;
   }
-  throw new WriteValidationError(
-    `No component with UID ${componentUid} in this account. Find one with datto_list_components. Nothing was run.`
-  );
+  return attempt(await getComponentCatalogue(client, key, { fresh: true }));
 }
 
 /** The device, or a clear "no such device" error (nothing is written). */
@@ -1427,14 +1467,19 @@ export function createMcpServer(
           let totalMatched: number;
 
           if (nameFilter) {
-            // Filter across every page before truncating — otherwise a
+            // Filter the whole catalogue before truncating — otherwise a
             // match on (say) page 5 of the catalogue would be missed just
             // because non-matching components on earlier pages filled max.
-            const allMatches: Component[] = [];
-            for await (const component of client.account.componentsAll()) {
-              if (component.name?.toLowerCase().includes(nameFilter)) {
-                allMatches.push(component);
-              }
+            // The catalogue is cached for an hour; no match in a cached copy
+            // reads it once more, fresh, in case the component is new.
+            const key = cacheKeyFor(creds);
+            const filter = (catalogue: CatalogueRead) =>
+              catalogue.components.filter((c) => c.name?.toLowerCase().includes(nameFilter));
+            let catalogue = await getComponentCatalogue(client, key);
+            let allMatches = filter(catalogue);
+            if (allMatches.length === 0 && catalogue.cached) {
+              catalogue = await getComponentCatalogue(client, key, { fresh: true });
+              allMatches = filter(catalogue);
             }
             totalMatched = allMatches.length;
             matches = allMatches.slice(0, max);
@@ -1471,8 +1516,12 @@ export function createMcpServer(
 
           // Only a component from the account catalogue can run: no free-form
           // script, and every variable must be one it declares.
-          const component = await findComponent(client, componentUid);
-          const variables = validateQuickJobVariables(input.variables, component as RawComponent);
+          const { variables } = await resolveQuickJobComponent(
+            client,
+            creds,
+            componentUid,
+            input.variables
+          );
           const device = await getDeviceForWrite(client, deviceUid);
           if (siteUid && device.siteUid !== siteUid) {
             throw new WriteValidationError(
