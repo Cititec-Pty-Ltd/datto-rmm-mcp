@@ -12,7 +12,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import worker from "../worker.js";
 import {
   COMPONENT_CATALOGUE_TTL_MS,
+  MAX_CACHED_CATALOGUES,
   MAX_CATALOGUE_COMPONENTS,
+  cachedCatalogueCountForTests,
   credentialCacheKey,
 } from "../component-catalogue.js";
 
@@ -241,19 +243,34 @@ describe("component catalogue cache", () => {
     expect(counts.catalogueReads).toBe(2);
   });
 
-  it("never caches an incomplete read (paging stopped at the component cap)", async () => {
-    const many: Component[] = Array.from({ length: MAX_CATALOGUE_COMPONENTS + 1 }, (_, i) => ({
+  it("reads a catalogue over the cap in full, finds components past it, but never caches it", async () => {
+    const many: Component[] = Array.from({ length: MAX_CATALOGUE_COMPONENTS }, (_, i) => ({
       uid: `bulk-${i}`,
       name: `Bulk ${i}`,
     }));
-    const counts = stubDatto({ pages: [many, []] });
+    const counts = stubDatto({ pages: [many, [CLEANUP]] });
 
-    const first = await call("datto_list_components", { name: "bulk 1" });
-    const second = await call("datto_list_components", { name: "bulk 1" });
+    const first = await quickjob("component-cleanup");
+    const listed = await call("datto_list_components", { name: "disk" });
 
     expect(first.isError).toBe(false);
-    expect(second.isError).toBe(false);
+    expect(JSON.parse(listed.text).totalMatched).toBe(1);
     expect(counts.catalogueReads).toBe(2);
+    expect(cachedCatalogueCountForTests()).toBe(0);
+  });
+
+  it("drops expired catalogues and keeps at most MAX_CACHED_CATALOGUES", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    stubDatto({ pages: [[RESTART], [CLEANUP]] });
+
+    for (let i = 0; i < MAX_CACHED_CATALOGUES + 5; i++) {
+      await call("datto_list_components", { name: "disk" }, { DATTO_API_KEY: `key-${i}`, DATTO_API_SECRET: "s" });
+    }
+    expect(cachedCatalogueCountForTests()).toBe(MAX_CACHED_CATALOGUES);
+
+    vi.setSystemTime(Date.now() + COMPONENT_CATALOGUE_TTL_MS + 1000);
+    await call("datto_list_components", { name: "disk" }, ENV_A);
+    expect(cachedCatalogueCountForTests()).toBe(1);
   });
 
   it("does not share the catalogue between different credentials", async () => {

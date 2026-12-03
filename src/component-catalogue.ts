@@ -19,10 +19,13 @@ import type { Component, DattoRmmClient, Platform } from "@wyre-ai/node-datto-rm
 export const COMPONENT_CATALOGUE_TTL_MS = 60 * 60_000;
 
 /**
- * The most components read into one catalogue. Paging stops here and the
- * read counts as incomplete, so it is used for that call but never cached.
+ * The most components a cached catalogue may hold. A larger catalogue is
+ * still read in full and used for that call, but never cached.
  */
 export const MAX_CATALOGUE_COMPONENTS = 20_000;
+
+/** The most catalogues kept at once (one per credential set). */
+export const MAX_CACHED_CATALOGUES = 100;
 
 /** The most SDK clients kept at once (one per credential set). */
 export const MAX_CACHED_CLIENTS = 100;
@@ -49,33 +52,42 @@ export function credentialCacheKey(creds: CredentialLike, apiUrl: string): strin
     .digest("hex");
 }
 
-export interface ComponentCatalogue {
+export interface CatalogueRead {
+  /** Every component in the account, read to the last page. */
   components: Component[];
-  /** False when paging stopped at MAX_CATALOGUE_COMPONENTS. */
-  complete: boolean;
-}
-
-export interface CatalogueRead extends ComponentCatalogue {
   /** True when this came from a read started before this call (cache hit). */
   cached: boolean;
 }
 
-const catalogueCache = new Map<string, { expires: number; value: Promise<ComponentCatalogue> }>();
+const catalogueCache = new Map<string, { expires: number; value: Promise<Component[]> }>();
 
-async function readCatalogue(client: DattoRmmClient): Promise<ComponentCatalogue> {
+/**
+ * Every page of the catalogue. Any failed page rejects the whole read, so a
+ * partial catalogue is never returned (and so never cached).
+ */
+async function readCatalogue(client: DattoRmmClient): Promise<Component[]> {
   const components: Component[] = [];
-  for await (const component of client.account.componentsAll()) {
-    if (components.length >= MAX_CATALOGUE_COMPONENTS) return { components, complete: false };
-    components.push(component);
+  for await (const component of client.account.componentsAll()) components.push(component);
+  return components;
+}
+
+/** Drops expired catalogues, then the oldest ones past MAX_CACHED_CATALOGUES - 1. */
+function pruneCatalogues(now: number): void {
+  for (const [key, entry] of catalogueCache) {
+    if (entry.expires <= now) catalogueCache.delete(key);
   }
-  return { components, complete: true };
+  while (catalogueCache.size >= MAX_CACHED_CATALOGUES) {
+    const oldest = catalogueCache.keys().next().value;
+    if (oldest === undefined) break;
+    catalogueCache.delete(oldest);
+  }
 }
 
 /**
- * The account component catalogue for this credential set. A complete read
- * is reused for COMPONENT_CATALOGUE_TTL_MS, and a read in flight is shared.
- * A failed or incomplete read is never kept. `fresh` skips the cache and
- * replaces it with the new read.
+ * The account component catalogue for this credential set. A full read of
+ * at most MAX_CATALOGUE_COMPONENTS is reused for COMPONENT_CATALOGUE_TTL_MS,
+ * and a read in flight is shared. A failed read, or a larger catalogue, is
+ * never kept. `fresh` skips the cache and replaces it with the new read.
  */
 export async function getComponentCatalogue(
   client: DattoRmmClient,
@@ -84,15 +96,22 @@ export async function getComponentCatalogue(
 ): Promise<CatalogueRead> {
   const now = Date.now();
   const hit = options.fresh ? undefined : catalogueCache.get(key);
-  if (hit && hit.expires > now) return { ...(await hit.value), cached: true };
+  if (hit && hit.expires > now) return { components: await hit.value, cached: true };
 
   const value = readCatalogue(client);
+  catalogueCache.delete(key);
+  pruneCatalogues(now);
   catalogueCache.set(key, { expires: now + COMPONENT_CATALOGUE_TTL_MS, value });
   const drop = () => {
     if (catalogueCache.get(key)?.value === value) catalogueCache.delete(key);
   };
-  value.then((c) => (c.complete ? undefined : drop()), drop);
-  return { ...(await value), cached: false };
+  value.then((c) => (c.length > MAX_CATALOGUE_COMPONENTS ? drop() : undefined), drop);
+  return { components: await value, cached: false };
+}
+
+/** How many catalogues are cached. For tests. */
+export function cachedCatalogueCountForTests(): number {
+  return catalogueCache.size;
 }
 
 const clientCache = new Map<string, DattoRmmClient>();
