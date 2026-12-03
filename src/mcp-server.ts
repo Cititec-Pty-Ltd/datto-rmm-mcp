@@ -54,7 +54,7 @@ import {
 } from "./activity-logs.js";
 import { rateLimitDetails } from "./rate-limit.js";
 import { siteHardware, DEFAULT_MAX_DEVICES, MAX_DEVICES_LIMIT, SITE_DEVICE_LIST_LIMIT } from "./site-hardware.js";
-import { hiddenUdfKeys, redactUdfs } from "./udf-redact.js";
+import { deviceListView, hiddenUdfKeys, redactUdfs } from "./udf-redact.js";
 import {
   WriteValidationError,
   dattoApiWrite,
@@ -523,7 +523,7 @@ export function createMcpServer(
         {
           name: "datto_list_devices",
           description:
-            "List all devices in Datto RMM. Can filter by site, and by a device filter (filterId from datto_list_device_filters). To look up a single device by hostname, use datto_find_device instead.",
+            "List all devices in Datto RMM. Can filter by site, and by a device filter (filterId from datto_list_device_filters). To look up a single device by hostname, use datto_find_device instead. Empty UDFs are left out of each device's udf object; datto_get_device returns every UDF slot.",
           annotations: { readOnlyHint: true },
           inputSchema: {
             type: "object",
@@ -1186,7 +1186,7 @@ export function createMcpServer(
           if (params.filterId !== undefined) {
             const filterId = requireFilterId(params.filterId);
             const { devices, truncated } = await listDevicesByFilter(creds, filterId, max, siteUid?.trim() || undefined);
-            const redacted = redactUdfs(devices, hiddenUdfKeys());
+            const redacted = deviceListView(devices);
             // Normally the same bare array as the unfiltered list. Past the
             // page cap (thousands of devices) the result says so rather than
             // silently returning fewer than were asked for.
@@ -1235,7 +1235,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(redactUdfs(devices ?? [], hiddenUdfKeys()), null, 2) },
+              { type: "text", text: JSON.stringify(deviceListView(devices ?? []), null, 2) },
             ],
           };
         }
@@ -1291,7 +1291,7 @@ export function createMcpServer(
               {
                 type: "text",
                 text: JSON.stringify(
-                  { count: devices.length, devices },
+                  { count: devices.length, devices: deviceListView(devices) },
                   null,
                   2
                 ),
