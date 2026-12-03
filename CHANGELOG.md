@@ -2,6 +2,11 @@
 
 ### Security
 
+- **`datto_find_device` now hides the secret UDFs.** It returned every UDF as
+  stored, including the ones named in `DATTO_HIDDEN_UDFS` (licence keys,
+  passwords) that `datto_list_devices` and `datto_get_device` replace with
+  "[hidden]". It now hides them the same way.
+
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
   "server reference" used by elicitation helpers (`src/utils/elicitation.ts`
   — `elicitSelection` / `elicitText` / `elicitConfirmation`) was stored in a
@@ -100,6 +105,15 @@
 - **Publishing:** the package now publishes to the GitHub Packages npm registry
   (`@semantic-release/npm` `npmPublish: true`), aligning with the rest of the
   `@wyre-technology` fleet.
+
+### Changed
+
+- **Empty UDFs are left out of device lists.** `datto_list_devices` and
+  `datto_find_device` now return only the UDFs that have a value; a UDF missing
+  from a device's `udf` object is empty. Datto sends all 300 UDF slots on every
+  device, almost all null, so this makes these results about ten times smaller.
+  A large export could otherwise exceed an MCP host's reply size limit.
+  `datto_get_device` still returns every slot.
 
 ## [1.3.4](https://github.com/wyre-technology/datto-rmm-mcp/compare/v1.3.3...v1.3.4) (2026-04-07)
 

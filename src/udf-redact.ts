@@ -52,3 +52,37 @@ export function redactUdfs<T>(value: T, keys: Set<string>): T {
   };
   return walk(value) as T;
 }
+
+/**
+ * Returns a copy of `value` with empty UDFs (null, undefined or "") left out of every `udf`
+ * object. Datto returns all 300 UDF slots on every device, almost all empty, which makes
+ * device lists about ten times larger than their data. A UDF missing from the result is
+ * empty. The input is not changed.
+ */
+export function dropEmptyUdfs<T>(value: T): T {
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
+        if (k === "udf" && child && typeof child === "object" && !Array.isArray(child)) {
+          const udf: Record<string, unknown> = {};
+          for (const [uk, uv] of Object.entries(child as Record<string, unknown>)) {
+            if (uv !== null && uv !== undefined && uv !== "") udf[uk] = uv;
+          }
+          out[k] = udf;
+        } else {
+          out[k] = walk(child);
+        }
+      }
+      return out;
+    }
+    return v;
+  };
+  return walk(value) as T;
+}
+
+/** Device results for lists: hidden UDFs replaced (see redactUdfs), empty UDFs left out. */
+export function deviceListView<T>(value: T, keys: Set<string> = hiddenUdfKeys()): T {
+  return dropEmptyUdfs(redactUdfs(value, keys));
+}

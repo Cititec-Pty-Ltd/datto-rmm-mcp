@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { siteHardware, MAX_DEVICES_LIMIT } from "../site-hardware.js";
 import { DattoRateLimitedError } from "../rate-limit.js";
-import { hiddenUdfKeys, redactUdfs, HIDDEN } from "../udf-redact.js";
+import { deviceListView, dropEmptyUdfs, hiddenUdfKeys, redactUdfs, HIDDEN } from "../udf-redact.js";
 
 function devices(n: number) {
   return Array.from({ length: n }, (_, i) => ({
@@ -153,5 +153,28 @@ describe("hidden UDFs", () => {
   it("changes nothing when no UDFs are listed", () => {
     const device = { udf: { udf3: "KEY-1" } };
     expect(redactUdfs(device, new Set())).toBe(device);
+  });
+});
+
+describe("empty UDFs in device lists", () => {
+  it("leaves out null, undefined and empty UDFs and keeps the rest, without changing the input", () => {
+    const device = { hostname: "A", udf: { udf1: null, udf2: "v5.1", udf3: "", udf4: undefined, udf30: "SN1" } };
+    const out = dropEmptyUdfs([device, { hostname: "B" }]);
+    expect(out[0]).toEqual({ hostname: "A", udf: { udf2: "v5.1", udf30: "SN1" } });
+    expect(out[1]).toEqual({ hostname: "B" });
+    expect(device.udf.udf1).toBeNull();
+  });
+
+  it("hides secret UDFs before trimming, and a device with no UDF values keeps an empty udf object", () => {
+    const keys = hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3" });
+    const view = deviceListView({ count: 2, devices: [{ udf: { udf3: "KEY", udf5: null } }, { udf: { udf3: null } }] }, keys);
+    expect(view.devices).toEqual([{ udf: { udf3: HIDDEN } }, { udf: {} }]);
+  });
+
+  it("makes a typical device about ten times smaller", () => {
+    const udf: Record<string, string | null> = {};
+    for (let i = 1; i <= 300; i++) udf["udf" + i] = i === 2 ? "v5.1" : null;
+    const device = { hostname: "A", udf };
+    expect(JSON.stringify(dropEmptyUdfs(device), null, 2).length * 10).toBeLessThan(JSON.stringify(device, null, 2).length);
   });
 });
