@@ -25,6 +25,7 @@
 import type { Platform } from "@wyre-ai/node-datto-rmm";
 import type { DattoCredentials } from "./mcp-server.js";
 import { DattoRateLimitedError, RATE_LIMIT_WAIT_SECONDS, retryAfterSeconds } from "./rate-limit.js";
+import { credentialCacheKey } from "./component-catalogue.js";
 
 /** A 429 is reported, never retried (Datto blocks the IP when calls continue after one). */
 function throwIfRateLimited(response: Response, path: string): void {
@@ -45,24 +46,22 @@ export const PLATFORM_URLS: Record<Platform, string> = {
   syrah: "https://syrah-api.centrastage.net",
 };
 
-// One token per CREDENTIAL SET (platform + apiKey), refreshed on expiry -
-// deliberately not shared with DattoRmmClient's own AuthManager (that
-// instance is per-request in gateway mode anyway, per mcp-server.ts's header
-// comment on credential isolation), so this trades a little redundant token
-// acquisition for staying fully decoupled from the SDK's private internals.
+// One token per CREDENTIAL SET, refreshed on expiry - deliberately not shared
+// with DattoRmmClient's own AuthManager, so this trades a little redundant
+// token acquisition for staying fully decoupled from the SDK's private
+// internals.
 //
-// Keyed by platform+apiKey rather than a single module-level slot: this
+// Keyed per credential set rather than a single module-level slot: this
 // server runs in gateway mode, i.e. one process handling many different MSP
-// customers' credentials over its lifetime. With only six platform values
-// and presumably many more than six customers, a platform-only key meant any
-// two customers on the same platform bucket would collide and silently
-// receive each other's cached access token - a cross-tenant credential leak,
-// not a hypothetical. apiKey uniquely identifies the credential set without
-// needing to hash in apiSecretKey too.
+// customers' credentials over its lifetime, and a shared slot would hand one
+// customer another's token. The key is a hash of the API URL, key AND secret
+// (credentialCacheKey): keyed on the API key alone, a caller sending a
+// valid key with a wrong secret would be served the cached token of whoever
+// last authenticated with that key.
 const tokenCache = new Map<string, { accessToken: string; expiresAt: number }>();
 
 function tokenCacheKey(creds: DattoCredentials): string {
-  return `${creds.platform}:${creds.apiKey}`;
+  return credentialCacheKey(creds, PLATFORM_URLS[creds.platform]);
 }
 
 export async function getAccessToken(creds: DattoCredentials): Promise<string> {
