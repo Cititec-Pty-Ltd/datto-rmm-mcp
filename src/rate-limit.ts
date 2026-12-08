@@ -8,9 +8,11 @@
  * caller (and any rate-limit monitor reading tool errors) how long to wait.
  *
  * A 403 is a rate limit when it is Datto's IP block: either its body says so
- * ("rate limit", "blocked", "too many requests"), or it arrives while this
- * process is in the cooldown that follows a 429 or a confirmed block. Any
- * other 403 (a permissions error) stays an ordinary error.
+ * ("rate limit" or "too many requests"; "blocked" alone is not enough, since a
+ * permissions error can say that too), or it arrives while this process is in
+ * the cooldown that follows a 429 or a confirmed block. Only a 429 or a
+ * confirmed block starts or renews that cooldown. Any other 403 (a permissions
+ * error) stays an ordinary error.
  */
 
 /** Wait reported for a 429 without Retry-After (Datto's window is 60 s). */
@@ -93,9 +95,14 @@ export function resetRateLimitState(): void {
   ipBlockSuspectedUntil = 0;
 }
 
-/** True when a 403 body or message reads as Datto's rate-limit IP block. */
+/**
+ * True when a 403 body or message reads as Datto's rate-limit IP block: it
+ * mentions a rate limit or too many requests. "Blocked" alone does not count:
+ * a permissions error can say that too, and a confirmed block starts the
+ * cooldown in which every bare 403 is reported as the block.
+ */
 export function looksLikeIpBlock(text: string): boolean {
-  return /rate[\s_-]?limit|\bblocked\b|too many requests/i.test(text);
+  return /rate[\s_-]?limit|too many requests/i.test(text);
 }
 
 /** Whole seconds from a Retry-After header (seconds or HTTP date), at least 1; undefined if absent or invalid. */
@@ -123,31 +130,66 @@ interface ErrorShape {
   response?: unknown;
 }
 
+/** A response body as text (an SDK error may carry it parsed). */
+function bodyText(response: unknown): string {
+  if (typeof response === "string") return response;
+  if (response === undefined || response === null) return "";
+  try {
+    return JSON.stringify(response) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /**
- * A 429, a named IP block, or a 403 whose text says it is the IP block. A
- * block presumed only from the cooldown is not confirmed, so it cannot renew it.
+ * A 429, a block this module confirmed, or a 403 whose text says it is the
+ * rate-limit block. A block presumed only from the cooldown is not confirmed,
+ * so it can neither start nor renew it.
  */
 function isConfirmedRateLimit(e: ErrorShape): boolean {
   if (e.presumed === true) return false;
-  if (e.statusCode === 429 || e.name === "DattoRmmIpBlockedError") return true;
+  if (e.statusCode === 429 || e instanceof DattoIpBlockedError) return true;
   if (e.statusCode !== 403) return false;
+  if (e.name === "DattoRmmIpBlockedError") {
+    // The SDK names a 403 an IP block when its JSON message merely contains
+    // "rate" or "blocked", and its own message always says "rate limit
+    // violations". So judge the body Datto sent (or, with none, the message).
+    const body = bodyText(e.response);
+    return looksLikeIpBlock(body || (typeof e.message === "string" ? e.message : ""));
+  }
   // The SDK only spots an IP block in a JSON body; a plain-text one arrives
   // as an ordinary 403 whose message or response carries the wording.
   const message = typeof e.message === "string" ? e.message : "";
-  const body = typeof e.response === "string" ? e.response : "";
-  return looksLikeIpBlock(message) || looksLikeIpBlock(body);
+  return looksLikeIpBlock(message) || looksLikeIpBlock(bodyText(e.response));
 }
 
 /**
  * True for a 429 or an IP block (SDK or direct call), duck-typed so SDK
  * versions needn't match. A bare 403 counts while the cooldown after a 429
- * or a block is running (see noteRateLimited), and not otherwise.
+ * or a confirmed block is running (see noteRateLimited), and not otherwise;
+ * so does an SDK "IP blocked" 403 whose body does not mention a rate limit.
  */
 export function isRateLimitError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const e = error as ErrorShape;
-  if (e.name === "DattoRmmIpBlockedError") return true;
+  if (e instanceof DattoIpBlockedError) return true;
   return isConfirmedRateLimit(e) || (e.statusCode === 403 && ipBlockSuspected());
+}
+
+/**
+ * Fixes the rate-limit decision for an error that ends a call now but is
+ * reported later, possibly after the cooldown has run out. A 403 taken to be
+ * the block only because of the cooldown becomes a presumed
+ * DattoIpBlockedError: still a rate limit when reported, and still unable to
+ * renew the cooldown. Any other error, and a confirmed rate limit, is
+ * returned unchanged.
+ */
+export function settleRateLimit(error: unknown): unknown {
+  if (!isRateLimitError(error)) return error;
+  const e = error as ErrorShape;
+  if (e instanceof DattoIpBlockedError || isConfirmedRateLimit(e)) return error;
+  const detail = typeof e.message === "string" ? e.message : String(error);
+  return new DattoIpBlockedError(detail, IP_BLOCK_WAIT_SECONDS, true);
 }
 
 /**
