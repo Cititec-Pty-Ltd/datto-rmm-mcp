@@ -382,6 +382,18 @@ describe("writes are sent once and never retried", () => {
     expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
   });
 
+  it.each([500, 200])("a %i whose body is cut off still reports the HTTP status, and is not re-sent", async (status) => {
+    const calls = stubDatto(
+      () =>
+        new Response(new ReadableStream<Uint8Array>({ start(c) { c.error(new TypeError("terminated")); } }), { status })
+    );
+    const result = await call("datto_resolve_alert", { alertUid: "alert-1" });
+    expect(calls.writes).toHaveLength(1);
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain(`HTTP ${status}, but its response body could not be read (terminated). Not retried.`);
+    expect(result.structuredContent).toBeUndefined();
+  });
+
   it("a 401 on a write is not re-sent", async () => {
     const calls = stubDatto(() => json({}, 401));
     const result = await call("datto_resolve_alert", { alertUid: "alert-1" });

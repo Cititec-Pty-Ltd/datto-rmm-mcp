@@ -113,7 +113,16 @@ export async function dattoApiWrite(
     if (response.status === 403 && ipBlockSuspected()) {
       throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
     }
-    throw error;
+    // Otherwise report the status Datto sent (a body cut off mid-read must not turn an
+    // HTTP 500 into a bare "terminated"), and that the write was not re-sent: it may or
+    // may not have been applied.
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Datto RMM ${method} ${path} ${response.ok ? "returned" : "failed:"} HTTP ${response.status}` +
+        (response.statusText ? ` ${response.statusText}` : "") +
+        `, but its response body could not be read (${reason.slice(0, 200)}). Not retried.`,
+      { cause: error }
+    );
   }
 
   if (response.status === 403) {
