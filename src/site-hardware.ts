@@ -25,7 +25,8 @@
  * Devices are sorted by hostname, then device UID, so `offset` / `nextOffset` page through a
  * stable order even when hostnames repeat. Each result carries a `listVersion` of the device
  * list; a continuation that passes it back is refused when the list has changed since (a
- * device added, removed or moved), because the offset would then skip or repeat devices.
+ * device added, removed, moved, or renamed so it changes position), because the offset would
+ * then skip or repeat devices.
  */
 
 import { createHash } from "node:crypto";
@@ -168,10 +169,14 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | 
   });
 }
 
-/** Identifies a device list by its device UIDs, so a continuation can tell it has changed. */
-export function deviceListVersion(uids: string[]): string {
+/**
+ * Identifies a device list by its device UIDs in paging order (hostname, then UID), so a
+ * continuation can tell that the list has changed: a device added, removed or moved, or a
+ * hostname change that moves a device to another position.
+ */
+export function deviceListVersion(orderedUids: string[]): string {
   return createHash("sha256")
-    .update([...uids].sort().join("\n"), "utf8")
+    .update(orderedUids.join("\n"), "utf8")
     .digest("base64url")
     .slice(0, 16);
 }
@@ -514,12 +519,13 @@ export async function siteHardware(
   const listVersion = deviceListVersion(all.map((d) => d.uid));
 
   // An offset only means the same device in the same list. If the list has changed since
-  // the result being continued (a device added, removed or moved), it could skip or repeat
+  // the result being continued (a device added, removed, moved, or renamed so it changes
+  // position), it could skip or repeat
   // devices without any sign, so refuse and ask for a fresh start instead.
   if (opts.listVersion !== undefined && opts.listVersion !== listVersion) {
     const message =
       `The devices in site ${siteUid} have changed since listVersion ${opts.listVersion.slice(0, 40)} ` +
-      `(a device was added, removed or moved), so offset ${offset} no longer points at the same device. ` +
+      `(a device was added, removed, moved or renamed), so offset ${offset} no longer points at the same device. ` +
       "Nothing was read. Start again with offset 0 and no listVersion.";
     return {
       siteUid,

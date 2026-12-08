@@ -688,6 +688,21 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
     expect(changed.nextOffset).toBeUndefined();
     expect(changed.listChanged?.message).toMatch(/changed.*Start again with offset 0/);
     expect(changed.listVersion).not.toBe(first.listVersion);
+
+    // A rename that moves a device to another position is a change too.
+    list = [
+      { uid: "a", hostname: "A" },
+      { uid: "b", hostname: "B" },
+      { uid: "c", hostname: "C" },
+    ];
+    const before = await siteHardware("s", deps, { max: 1 });
+    list = [
+      { uid: "a", hostname: "Z" },
+      { uid: "b", hostname: "B" },
+      { uid: "c", hostname: "C" },
+    ];
+    const renamed = await siteHardware("s", deps, { offset: 1, max: 1, listVersion: before.listVersion });
+    expect(renamed.listChanged).toBeDefined();
   });
 });
 
