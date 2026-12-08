@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
 import {
   AuditPacer,
   sharedAuditPacer,
@@ -57,7 +57,7 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
     const pacer = new AuditPacer();
     const deps = {
       listDevices: async () => devices(4),
-      audit: async (u: string) => (starts.push(t), audit(u)),
+      audit: async (u: string, beforeSend: () => Promise<void>) => (await beforeSend(), starts.push(t), audit(u)),
       now: () => t,
       sleep: async (ms: number) => {
         const target = t + ms;
@@ -129,7 +129,7 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
         },
         { budgetMs: 50 }
       )
-    ).rejects.toThrow(/took longer/);
+    ).rejects.toThrow(/did not finish within/);
     expect(signal?.aborted).toBe(true);
   });
 
@@ -206,7 +206,7 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
       "s",
       {
         listDevices: async () => devices(3),
-        audit: async (u) => (calls++, audit(u)),
+        audit: async (u, beforeSend) => (await beforeSend(), calls++, audit(u)),
         now: () => t,
         sleep: async (ms: number) => {
           t += ms + 2_000; // the timer fires late
@@ -264,14 +264,14 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
     const starts: number[] = [];
     const pacer = new AuditPacer();
     const deps = {
-      listDevices: async (_signal: AbortSignal, pace: () => Promise<void>) => {
+      listDevices: async (_signal: AbortSignal, beforeSend: () => Promise<void>) => {
         for (let page = 0; page < 3; page++) {
-          await pace();
+          await beforeSend();
           starts.push(t);
         }
         return devices(2);
       },
-      audit: async (u: string) => (starts.push(t), audit(u)),
+      audit: async (u: string, beforeSend: () => Promise<void>) => (await beforeSend(), starts.push(t), audit(u)),
       now: () => t,
       sleep: async (ms: number) => {
         const target = t + ms;
@@ -294,8 +294,8 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
       siteHardware(
         "s",
         {
-          listDevices: async (signal, pace) => {
-            await pace();
+          listDevices: async (signal, beforeSend) => {
+            await beforeSend();
             if (signal.aborted) return [];
             requests++;
             return devices(1);
@@ -306,7 +306,7 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
         },
         { budgetMs: 1_000 }
       )
-    ).rejects.toThrow(/took longer than the 1 s time budget/);
+    ).rejects.toThrow(/did not finish within the 1 s time budget/);
     expect(requests).toBe(0);
     expect(pacer.waitFor(0)).toBe(5_000); // no slot was added
   });
@@ -318,9 +318,9 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
       siteHardware(
         "s",
         {
-          listDevices: async (signal, pace) => {
+          listDevices: async (signal, beforeSend) => {
             for (let page = 0; page < 3; page++) {
-              await pace();
+              await beforeSend(); // throws once the budget is spent
               if (signal.aborted) break;
               requests++;
             }
@@ -335,7 +335,7 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
         },
         { gapMs: 300, budgetMs: 1_000 }
       )
-    ).rejects.toThrow(/took longer than the 1 s time budget/);
+    ).rejects.toThrow(/did not finish within the 1 s time budget/);
     expect(requests).toBe(1);
   });
 
@@ -350,7 +350,7 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
         audit: async (u, beforeSend) => {
           await Promise.resolve(); // authenticating
           if (++calls === 2) pacer.backOff(Date.now() + 20_000); // another tool reports a 429
-          beforeSend();
+          await beforeSend();
           sent++;
           return audit(u);
         },
@@ -374,7 +374,7 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
         audit: async (u, beforeSend) => {
           await Promise.resolve();
           t += 5_000; // a slow token request, after the call started
-          beforeSend();
+          await beforeSend();
           sent++;
           return audit(u);
         },
@@ -399,10 +399,10 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
     const r = await siteHardware(
       "s",
       {
-        listDevices: async (_signal, pace, beforeSend) => {
-          await pace();
+        listDevices: async (_signal, beforeSend) => {
+          await Promise.resolve(); // authenticating
           pacer.backOff(Date.now() + 20_000); // reported during authentication
-          beforeSend();
+          await beforeSend();
           pagesSent++;
           return devices(1);
         },
@@ -424,8 +424,242 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
         { listDevices: () => new Promise(() => {}), audit: async (u) => (calls++, audit(u)), pacer: new AuditPacer() },
         { budgetMs: 50 }
       )
-    ).rejects.toThrow(/took longer than the 1 s time budget/);
+    ).rejects.toThrow(/did not finish within the 1 s time budget/);
     expect(calls).toBe(0);
+  });
+});
+
+/**
+ * Virtual time shared by concurrent calls: `sleep` registers a timer and `drive` runs the
+ * timers in order, letting every pending promise settle before advancing the clock.
+ */
+function virtualTime() {
+  let t = 0;
+  const timers: { at: number; resolve: () => void }[] = [];
+  const sleep = (ms: number) => new Promise<void>((resolve) => timers.push({ at: t + ms, resolve }));
+  async function drive<T>(work: Promise<T>): Promise<T> {
+    let done = false;
+    work.then(
+      () => (done = true),
+      () => (done = true)
+    );
+    while (!done) {
+      await new Promise((r) => setTimeout(r, 0));
+      if (done) break;
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers.shift();
+      if (!next) continue;
+      t = Math.max(t, next.at);
+      next.resolve();
+    }
+    return work;
+  }
+  return { now: () => t, sleep, drive };
+}
+
+describe("siteHardware request spacing, presumed blocks, device classes and list changes", () => {
+  afterEach(() => {
+    // A confirmed rate limit also reaches the process-wide pacer and cooldown.
+    sharedAuditPacer.reset();
+    resetRateLimitState();
+  });
+
+  it("spaces requests when they are sent, so a slow token cannot land next to another call's request", async () => {
+    const vt = virtualTime();
+    const pacer = new AuditPacer();
+    const sends: number[] = [];
+    // Call A's token request takes 310 ms; call B has a cached token.
+    const slowToken = {
+      listDevices: async () => [{ uid: "a-1", hostname: "A1" }],
+      audit: async (u: string, beforeSend: () => Promise<void>) => {
+        await vt.sleep(310);
+        await beforeSend();
+        sends.push(vt.now());
+        return audit(u);
+      },
+      now: vt.now,
+      sleep: vt.sleep,
+      pacer,
+    };
+    const cachedToken = {
+      listDevices: async () => [
+        { uid: "b-1", hostname: "B1" },
+        { uid: "b-2", hostname: "B2" },
+      ],
+      audit: async (u: string, beforeSend: () => Promise<void>) => {
+        await beforeSend();
+        sends.push(vt.now());
+        return audit(u);
+      },
+      now: vt.now,
+      sleep: vt.sleep,
+      pacer,
+    };
+    const [a, b] = await vt.drive(
+      Promise.all([
+        siteHardware("sa", slowToken, { gapMs: 300, budgetMs: 10_000 }),
+        siteHardware("sb", cachedToken, { gapMs: 300, budgetMs: 10_000 }),
+      ])
+    );
+    expect(a.returned + b.returned).toBe(3);
+    const sorted = [...sends].sort((x, y) => x - y);
+    expect(sorted).toHaveLength(3);
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i] - sorted[i - 1]).toBeGreaterThanOrEqual(300);
+  });
+
+  it("takes a fresh slot for a re-send, such as the retry after a 401", async () => {
+    const c = clock();
+    const sends: number[] = [];
+    const r = await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(1),
+        audit: async (u, beforeSend) => {
+          await beforeSend();
+          sends.push(c.now()); // answered 401
+          await beforeSend();
+          sends.push(c.now()); // the one retry
+          return audit(u);
+        },
+        ...c,
+      },
+      { gapMs: 300, budgetMs: 10_000 }
+    );
+    expect(r.returned).toBe(1);
+    expect(sends[1] - sends[0]).toBeGreaterThanOrEqual(300);
+  });
+
+  it("stops on a presumed IP block without backing off other calls, but backs off for a confirmed one", async () => {
+    resetRateLimitState();
+    const pc = clock();
+    const presumedPacer = new AuditPacer();
+    const presumed = await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(3),
+        audit: async () => {
+          throw new DattoIpBlockedError("/v2/audit/device/x", 300, true);
+        },
+        ...pc,
+        pacer: presumedPacer,
+      }
+    );
+    expect(presumed.rateLimited?.retryAfterSeconds).toBe(300);
+    expect(presumed.nextOffset).toBe(0);
+    expect(presumedPacer.backoffSeconds(pc.now())).toBe(0);
+
+    const cc = clock();
+    const confirmedPacer = new AuditPacer();
+    await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(3),
+        audit: async () => {
+          throw new DattoIpBlockedError("/v2/audit/device/x");
+        },
+        ...cc,
+        pacer: confirmedPacer,
+      }
+    );
+    expect(confirmedPacer.backoffSeconds(cc.now())).toBeGreaterThan(0);
+  });
+
+  it("does not back off other calls for a presumed block that answers after the deadline", async () => {
+    resetRateLimitState();
+    const pacer = new AuditPacer();
+    await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(2),
+        audit: () =>
+          new Promise((_, reject) => setTimeout(() => reject(new DattoIpBlockedError("/v2/audit/device/x", 300, true)), 100)),
+        pacer,
+      },
+      { gapMs: 0, budgetMs: 50 }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(pacer.backoffSeconds(Date.now())).toBe(0);
+  });
+
+  it("returns the rate-limit result as soon as a backoff interrupts a pending listing page", async () => {
+    const pacer = new AuditPacer();
+    let rejectPage: ((e: unknown) => void) | undefined;
+    // The page request ignores the abort signal and stays pending.
+    const page = new Promise<unknown[]>((_, reject) => (rejectPage = reject));
+    setTimeout(() => pacer.backOff(Date.now() + 20_000), 10);
+    const started = Date.now();
+    const r = await siteHardware("s", { listDevices: () => page, audit: async (u) => audit(u), pacer }, { budgetMs: 5_000 });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(r.returned).toBe(0);
+    expect(r.nextOffset).toBe(0);
+    expect(r.rateLimited?.message).toMatch(/interrupted the device listing/);
+    expect(r.rateLimited?.retryAfterSeconds).toBeGreaterThan(0);
+    // The page's own late 429 is still recorded.
+    rejectPage?.(new DattoRateLimitedError("/v2/site/s/devices", 60));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pacer.backoffSeconds(Date.now())).toBeGreaterThan(30);
+  });
+
+  it("reads printers and ESXi hosts through their own audit routes and fields", async () => {
+    const classes: (string | undefined)[] = [];
+    const r = await siteHardware(
+      "s",
+      {
+        listDevices: async () => [
+          { uid: "p", hostname: "A-PRINTER", deviceClass: "printer" },
+          { uid: "e", hostname: "B-ESXI", deviceClass: "esxihost" },
+          { uid: "d", hostname: "C-PC", deviceClass: "device" },
+        ],
+        audit: async (u, _beforeSend, deviceClass) => {
+          classes.push(deviceClass);
+          if (deviceClass === "printer") {
+            return { systemInfo: { manufacturer: "Brother", model: "HL-1" }, snmpInfo: { snmpSerial: "PSN" } };
+          }
+          if (deviceClass === "esxihost") {
+            return { systemInfo: { manufacturer: "Dell Inc.", model: "PowerEdge", serviceTag: "TAG1" } };
+          }
+          return audit(u);
+        },
+        ...clock(),
+      }
+    );
+    expect(classes).toEqual(["printer", "esxihost", "device"]);
+    expect(r.devices.map(({ deviceClass, manufacturer, model, serialNumber }) => ({ deviceClass, manufacturer, model, serialNumber }))).toEqual([
+      { deviceClass: "printer", manufacturer: "Brother", model: "HL-1", serialNumber: "PSN" },
+      { deviceClass: "esxihost", manufacturer: "Dell Inc.", model: "PowerEdge", serialNumber: "TAG1" },
+      { deviceClass: "device", manufacturer: "HP", model: "Model d", serialNumber: "SN-d" },
+    ]);
+  });
+
+  it("refuses a continuation whose device list has changed, and continues one that has not", async () => {
+    const c = clock();
+    let list = [
+      { uid: "a", hostname: "A" },
+      { uid: "b", hostname: "B" },
+      { uid: "c", hostname: "C" },
+    ];
+    let audits = 0;
+    const deps = { listDevices: async () => list, audit: async (u: string) => (audits++, audit(u)), ...c };
+    const first = await siteHardware("s", deps, { max: 1 });
+    expect(first.devices.map((d) => d.deviceUid)).toEqual(["a"]);
+    expect(first.nextOffset).toBe(1);
+    expect(first.listVersion).toMatch(/^[\w-]{16}$/);
+
+    // Unchanged list (in any order): the continuation goes on from B.
+    list = [...list].reverse();
+    const same = await siteHardware("s", deps, { offset: first.nextOffset, max: 1, listVersion: first.listVersion });
+    expect(same.devices.map((d) => d.deviceUid)).toEqual(["b"]);
+    expect(same.listChanged).toBeUndefined();
+
+    // A is moved out of the site: offset 1 would now skip B, so nothing is read.
+    list = list.filter((d) => d.uid !== "a");
+    audits = 0;
+    const changed = await siteHardware("s", deps, { offset: first.nextOffset, max: 1, listVersion: first.listVersion });
+    expect(audits).toBe(0);
+    expect(changed.returned).toBe(0);
+    expect(changed.nextOffset).toBeUndefined();
+    expect(changed.listChanged?.message).toMatch(/changed.*Start again with offset 0/);
+    expect(changed.listVersion).not.toBe(first.listVersion);
   });
 });
 
@@ -480,7 +714,7 @@ describe("siteHardware", () => {
     let calls = 0;
     const r = await siteHardware(
       "s",
-      { listDevices: async () => devices(10), audit: async (u) => (calls++, audit(u)), ...c },
+      { listDevices: async () => devices(10), audit: async (u, beforeSend) => (await beforeSend(), calls++, audit(u)), ...c },
       { gapMs: 500, budgetMs: 2000 }
     );
     expect(calls).toBe(4); // t=0, 500, 1000, 1500; the next would pass 2000

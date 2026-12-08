@@ -172,10 +172,16 @@ async function collectItems<T>(
   return items;
 }
 
+/** The audit route segment for a Datto device class: printers and ESXi hosts have their own. */
+function auditRouteFor(deviceClass?: string): "printer" | "esxihost" | "device" {
+  const cls = deviceClass?.toLowerCase();
+  return cls === "printer" ? "printer" : cls === "esxihost" ? "esxihost" : "device";
+}
+
 /**
- * Lists a site's devices page by page (at most `max`), calling `pace` before every page
- * request so the pages share the hardware scans' pacing, and stopping as soon as `signal`
- * is aborted. Each next page is the `nextPageUrl` Datto returns.
+ * Lists a site's devices page by page (at most `max`), awaiting `beforeSend` right before
+ * every page request (after authentication) so the pages share the hardware scans' pacing,
+ * and stopping as soon as `signal` is aborted. Each next page is the `nextPageUrl` Datto returns.
  *
  * Pages are read with dattoApiGet, one attempt each: the SDK re-sends a read once after a
  * 5xx, and that retry would not check the shared backoff.
@@ -185,13 +191,11 @@ async function listSiteDevicesPaced(
   siteUid: string,
   max: number,
   signal: AbortSignal,
-  pace: () => Promise<void>,
-  beforeSend: () => void
+  beforeSend: () => Promise<void>
 ): Promise<unknown[]> {
   const items: unknown[] = [];
   let next: string | null = `/v2/site/${encodeURIComponent(siteUid)}/devices`;
   while (next && items.length < max) {
-    await pace();
     if (signal.aborted) break;
     const response: { devices?: unknown[]; pageDetails?: { nextPageUrl?: string | null } } = await dattoApiGet(
       creds,
@@ -963,7 +967,8 @@ export function createMcpServer(
             "The device list and device details do not include manufacturer or model; this reads each device's audit, " +
             `paced to stay inside Datto's rate limit, up to ${siteHardwarePageSize} devices per call (default ${siteHardwareDefaultMax}). ` +
             "Use it to find devices by manufacturer or model, or with none recorded. When the result has nextOffset, " +
-            "call again with that offset to continue. Devices are sorted by hostname.",
+            "call again with that offset and the result's listVersion to continue; if the site's devices changed in between, " +
+            "the call is refused and you start again at offset 0. Devices are sorted by hostname.",
           annotations: { readOnlyHint: true },
           inputSchema: {
             type: "object",
@@ -974,6 +979,11 @@ export function createMcpServer(
                 type: "number",
                 description: `Most devices to read in this call (default ${siteHardwareDefaultMax}, max ${siteHardwarePageSize})`,
                 default: siteHardwareDefaultMax,
+              },
+              listVersion: {
+                type: "string",
+                description:
+                  "The listVersion of the result you are continuing from (with its nextOffset). Refuses the call if the site's devices have changed since.",
               },
             },
             required: ["siteUid"],
@@ -1543,7 +1553,12 @@ export function createMcpServer(
         }
 
         case "datto_site_hardware": {
-          const { siteUid, offset, max } = args as { siteUid: string; offset?: number; max?: number };
+          const { siteUid, offset, max, listVersion } = args as {
+            siteUid: string;
+            offset?: number;
+            max?: number;
+            listVersion?: unknown;
+          };
           if (!siteUid?.trim()) {
             return { content: [{ type: "text", text: "Error: siteUid must not be empty" }], isError: true };
           }
@@ -1554,15 +1569,30 @@ export function createMcpServer(
             siteUid,
             {
               // One more than the limit, so a site larger than the limit is reported as truncated.
-              listDevices: (signal, pace, beforeSend) =>
-                listSiteDevicesPaced(creds, siteUid, SITE_DEVICE_LIST_LIMIT + 1, signal, pace, beforeSend),
+              listDevices: (signal, beforeSend) =>
+                listSiteDevicesPaced(creds, siteUid, SITE_DEVICE_LIST_LIMIT + 1, signal, beforeSend),
               // One attempt per audit (dattoApiGet), not the SDK, whose 5xx retry would
-              // ignore a backoff recorded by another call in the meantime.
-              audit: (deviceUid, beforeSend) =>
-                dattoApiGet(creds, `/v2/audit/device/${encodeURIComponent(deviceUid)}`, beforeSend),
+              // ignore a backoff recorded by another call in the meantime. Printers and ESXi
+              // hosts have their own audit routes; every other class uses the device audit.
+              audit: (deviceUid, beforeSend, deviceClass) =>
+                dattoApiGet(creds, `/v2/audit/${auditRouteFor(deviceClass)}/${encodeURIComponent(deviceUid)}`, beforeSend),
             },
-            { offset, max, budgetMs: config.budgetMs, pageSize: config.pageSize }
+            {
+              offset,
+              max,
+              budgetMs: config.budgetMs,
+              pageSize: config.pageSize,
+              ...(typeof listVersion === "string" && listVersion.trim() ? { listVersion: listVersion.trim() } : {}),
+            }
           );
+          if (result.listChanged) {
+            return {
+              content: [{ type: "text", text: `Error: ${result.listChanged.message}
+
+${JSON.stringify(result, null, 2)}` }],
+              isError: true,
+            };
+          }
           if (result.rateLimited) {
             // A rate limit is an error, so callers back off before continuing; the rows read so
             // far are kept after the message.

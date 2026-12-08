@@ -177,6 +177,15 @@ export function isRateLimitError(error: unknown): boolean {
 }
 
 /**
+ * True for a 429 or a confirmed IP block, the only rate limits that may start or extend
+ * a backoff shared with other calls. A 403 presumed to be the block only because of the
+ * cooldown is a rate limit for the call that saw it (isRateLimitError), but not this.
+ */
+export function isConfirmedRateLimitError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && isConfirmedRateLimit(error as ErrorShape);
+}
+
+/**
  * Fixes the rate-limit decision for an error that ends a call now but is
  * reported later, possibly after the cooldown has run out. A 403 taken to be
  * the block only because of the cooldown becomes a presumed

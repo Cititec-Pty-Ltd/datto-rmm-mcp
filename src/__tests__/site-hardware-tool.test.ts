@@ -257,7 +257,7 @@ describe("datto_site_hardware listing deadline", () => {
 
     const body = await rpc("tools/call", { name: "datto_site_hardware", arguments: { siteUid: SITE } });
     expect(body.result?.isError).toBe(true);
-    expect(body.result?.content?.[0]?.text).toMatch(/took longer than the 1 s time budget/);
+    expect(body.result?.content?.[0]?.text).toMatch(/did not finish within the 1 s time budget/);
     await new Promise((r) => setTimeout(r, 400));
     expect(pages).toHaveLength(1);
   });
@@ -348,7 +348,7 @@ describe("datto_site_hardware and an IP-block 403 from an SDK audit", () => {
   }
 
   it("stops at a plain-text IP-block 403 instead of reading the next audit", async () => {
-    const seen = stubBlocked(() => new Response("IP blocked", { status: 403, headers: { "Content-Type": "text/plain" } }));
+    const seen = stubBlocked(() => new Response("IP blocked due to rate limit violations", { status: 403, headers: { "Content-Type": "text/plain" } }));
     const body = await run();
     expect(body.result?.isError).toBe(true);
     expect(body.result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
@@ -361,5 +361,99 @@ describe("datto_site_hardware and an IP-block 403 from an SDK audit", () => {
     const body = await run();
     expect(body.result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
     expect(seen.some((u) => u.endsWith("/audit/device/dev-2"))).toBe(false);
+  });
+});
+
+describe("datto_site_hardware audit routes, re-sends and list changes", () => {
+  /** Stubs the token exchange and the device list; `audit` answers everything else. */
+  function stubSite(devices: () => unknown[], audit: (url: string) => Response | Promise<Response>) {
+    const sent: { url: string; at: number }[] = [];
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`${DATTO_HOST}/auth/oauth/token`)) {
+        return json({ access_token: "fake-token", token_type: "bearer", expires_in: 3600 });
+      }
+      sent.push({ url, at: Date.now() });
+      if (url.startsWith(`${DATTO_HOST}/api/v2/site/${SITE}/devices`)) {
+        return json({ pageDetails: { count: devices().length, nextPageUrl: null }, devices: devices() });
+      }
+      return audit(url);
+    }) as typeof fetch;
+    return sent;
+  }
+
+  it("reads a printer and an ESXi host through their own audit routes", async () => {
+    const sent = stubSite(
+      () => [
+        { uid: "dev-p", hostname: "A-PRINTER", deviceClass: "printer" },
+        { uid: "dev-e", hostname: "B-ESXI", deviceClass: "esxihost" },
+        { uid: "dev-d", hostname: "C-PC", deviceClass: "device" },
+      ],
+      (url) => {
+        if (url === `${DATTO_HOST}/api/v2/audit/printer/dev-p`) {
+          return json({ systemInfo: { manufacturer: "Brother", model: "HL-1" }, snmpInfo: { snmpSerial: "PSN" } });
+        }
+        if (url === `${DATTO_HOST}/api/v2/audit/esxihost/dev-e`) {
+          return json({ systemInfo: { manufacturer: "Dell Inc.", model: "PowerEdge", serviceTag: "TAG1" } });
+        }
+        if (url === `${DATTO_HOST}/api/v2/audit/device/dev-d`) {
+          return json({ systemInfo: { manufacturer: "HP", model: "EliteBook" }, bios: { serialNumber: "SN1" } });
+        }
+        return json({ message: "Not found" }, 404);
+      }
+    );
+    const out = hardwareResult(await rpc("tools/call", { name: "datto_site_hardware", arguments: { siteUid: SITE } })) as unknown as {
+      devices: { manufacturer: string | null; serialNumber: string | null; error?: string }[];
+    };
+    expect(sent.filter((s) => s.url.includes("/audit/")).map((s) => new URL(s.url).pathname)).toEqual([
+      "/api/v2/audit/printer/dev-p",
+      "/api/v2/audit/esxihost/dev-e",
+      "/api/v2/audit/device/dev-d",
+    ]);
+    expect(out.devices.map((d) => [d.manufacturer, d.serialNumber, d.error])).toEqual([
+      ["Brother", "PSN", undefined],
+      ["Dell Inc.", "TAG1", undefined],
+      ["HP", "SN1", undefined],
+    ]);
+  });
+
+  it("spaces the retry after a 401 from the request before it", async () => {
+    let audits = 0;
+    const sent = stubSite(
+      () => [{ uid: "dev-a", hostname: "A" }],
+      () => (++audits === 1 ? json({ message: "expired" }, 401) : json({ systemInfo: { manufacturer: "HP" } }))
+    );
+    const out = hardwareResult(await rpc("tools/call", { name: "datto_site_hardware", arguments: { siteUid: SITE } }));
+    expect(out.returned).toBe(1);
+    const auditSends = sent.filter((s) => s.url.includes("/audit/device/"));
+    expect(auditSends).toHaveLength(2);
+    expect(auditSends[1].at - auditSends[0].at).toBeGreaterThanOrEqual(250);
+  });
+
+  it("refuses a continuation after the site's devices have changed", async () => {
+    let devices = [
+      { uid: "dev-a", hostname: "A" },
+      { uid: "dev-b", hostname: "B" },
+      { uid: "dev-c", hostname: "C" },
+    ];
+    const sent = stubSite(
+      () => devices,
+      () => json({ systemInfo: { manufacturer: "HP" } })
+    );
+    const first = hardwareResult(
+      await rpc("tools/call", { name: "datto_site_hardware", arguments: { siteUid: SITE, max: 1 } })
+    ) as { nextOffset?: number; listVersion?: string };
+    expect(first.nextOffset).toBe(1);
+    expect(typeof first.listVersion).toBe("string");
+
+    devices = devices.slice(1); // dev-a moved to another site
+    const auditsBefore = sent.filter((s) => s.url.includes("/audit/")).length;
+    const body = await rpc("tools/call", {
+      name: "datto_site_hardware",
+      arguments: { siteUid: SITE, offset: first.nextOffset, max: 1, listVersion: first.listVersion },
+    });
+    expect(body.result?.isError).toBe(true);
+    expect(body.result?.content?.[0]?.text).toMatch(/^Error: The devices in site .* have changed .*Start again with offset 0/);
+    expect(sent.filter((s) => s.url.includes("/audit/")).length).toBe(auditsBefore);
   });
 });
