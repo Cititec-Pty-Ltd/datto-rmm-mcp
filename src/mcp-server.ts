@@ -37,11 +37,18 @@ import { dattoApiGet, getDevicePatches, getSitePatches } from "./patches.js";
 import { MAX_UDF_VALUE_LENGTH, parseDeviceUid, parseUdfFields, refuseHiddenUdfs } from "./udf.js";
 import { listDeviceJobs } from "./device-jobs.js";
 import { rateLimitDetails } from "./rate-limit.js";
-import { siteHardware, siteHardwareConfig, DEFAULT_MAX_DEVICES, SITE_DEVICE_LIST_LIMIT } from "./site-hardware.js";
+import {
+  siteHardware,
+  siteHardwareConfig,
+  DEFAULT_MAX_DEVICES,
+  SITE_DEVICE_LIST_LIMIT,
+  type BeforeSend,
+} from "./site-hardware.js";
 import { hiddenUdfKeys, redactUdfs } from "./udf-redact.js";
 import {
   WriteValidationError,
   dattoApiWrite,
+  moveDeviceEnabled,
   onlyKeys,
   MAX_JOB_NAME_LENGTH,
   requireJobName,
@@ -191,7 +198,7 @@ async function listSiteDevicesPaced(
   siteUid: string,
   max: number,
   signal: AbortSignal,
-  beforeSend: () => Promise<void>
+  beforeSend: BeforeSend
 ): Promise<unknown[]> {
   const items: unknown[] = [];
   let next: string | null = `/v2/site/${encodeURIComponent(siteUid)}/devices`;
@@ -741,7 +748,7 @@ export function createMcpServer(
         {
           name: "datto_run_quickjob",
           description:
-            "WRITE: run an existing Datto RMM component on one device as a quick job. componentUid must be a component in the account catalogue (find it with datto_list_components); there is no way to send a free-form script. variables may only use names the component declares, as strings (booleans \"true\"/\"false\"). Datto runs quick jobs per device, so pass the device; pass siteUid too to have the job refused if the device is not in that site. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to follow the job, since this call itself is fire-and-forget.",
+            "WRITE: run an existing Datto RMM component on one device as a quick job. componentUid must be a component in the account catalogue (find it with datto_list_components); there is no way to send a free-form script. variables may only use names the component declares, as strings (booleans \"true\"/\"false\"). Datto runs quick jobs per device, so pass the device; pass siteUid too to have the job refused if the device is not in that site when it is checked just before the job is sent (Datto's quick-job request carries no site, so this does not bind the job itself to the site). Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to follow the job, since this call itself is fire-and-forget.",
           annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
           inputSchema: {
             type: "object",
@@ -752,7 +759,8 @@ export function createMcpServer(
               },
               siteUid: {
                 type: "string",
-                description: "Optional. The site the device must be in; the job is refused if it is not.",
+                description:
+                  "Optional. The site the device must be in when it is checked just before the job is sent; the job is refused if it is not. A pre-send check only: Datto's quick-job request carries no site.",
               },
               jobName: {
                 type: "string",
@@ -775,7 +783,7 @@ export function createMcpServer(
         {
           name: "datto_move_device",
           description:
-            "WRITE: move a device to another site. The device then takes that site's policies, settings and variables. The device and the target site are checked first; moving a device to the site it is already in is refused. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds.",
+            "WRITE (admin): move a device to another site. Only available when the server sets DATTO_ENABLE_MOVE_DEVICE=true. The device then takes that site's policies, settings and variables. The device and the target site are checked first; moving a device to the site it is already in is refused. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds.",
           annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
           inputSchema: {
             type: "object",
@@ -1028,7 +1036,8 @@ export function createMcpServer(
             additionalProperties: false,
           },
         },
-      ],
+        // datto_move_device is listed only where it is turned on (see moveDeviceEnabled).
+      ].filter((tool) => tool.name !== "datto_move_device" || moveDeviceEnabled()),
     };
   });
 
@@ -1353,6 +1362,8 @@ export function createMcpServer(
           const component = await findComponent(client, componentUid);
           const variables = validateQuickJobVariables(input.variables, component as RawComponent);
           const device = await getDeviceForWrite(client, deviceUid);
+          // A pre-send check, read as late as possible: Datto's quick-job endpoint takes only
+          // the device, so a move between this read and the PUT is not caught.
           if (siteUid && device.siteUid !== siteUid) {
             throw new WriteValidationError(
               `Device ${deviceUid} is not in site ${siteUid}; it is in site ${device.siteUid ?? "unknown"}. Nothing was run.`
@@ -1389,6 +1400,13 @@ export function createMcpServer(
         }
 
         case "datto_move_device": {
+          // Off unless the deployment turns it on: refused before anything is read or sent.
+          if (!moveDeviceEnabled()) {
+            throw new WriteValidationError(
+              "datto_move_device is turned off on this server. An administrator can turn it on with " +
+                "DATTO_ENABLE_MOVE_DEVICE=true where access to it is limited to admins. Nothing was changed."
+            );
+          }
           const input = onlyKeys(args, ["deviceUid", "siteUid"]);
           const deviceUid = requireUid(input.deviceUid, "deviceUid");
           const siteUid = requireUid(input.siteUid, "siteUid");

@@ -100,6 +100,7 @@ Copy [`.env.example`](.env.example). Stdio and `AUTH_MODE=env` read vendor crede
 | `DATTO_PLATFORM` | No | API platform: `pinotage`, `merlot`, `concord` (default), `vidal`, `zinfandel`, or `syrah` |
 | `DATTO_HIDDEN_UDFS` | No | User-defined fields to hide in device results (`datto_list_devices`, `datto_get_device`, `datto_find_device`, `datto_get_device_audit`), comma separated (example: `3,4,28`). Each listed UDF that has a value shows as `[hidden]`, so licence keys or passwords kept in UDFs are not handed to callers, and `datto_set_device_udf` refuses to write a listed UDF. Unset hides and refuses nothing |
 | `DATTO_SITE_HARDWARE_BUDGET_MS` | No | Time budget in milliseconds for one `datto_site_hardware` call (default `20000`, allowed `1000`-`300000`). If it runs out after the site's device list has been read, the call returns the devices audited so far and a `nextOffset` to continue from. If it runs out while the device list is still being read, the call returns an error with no `nextOffset` (nothing was audited and there is nothing to continue from); raise the budget if your MCP client or gateway allows longer tool calls. Lower it only if the client times out the tool call first, knowing that a lower budget makes a listing timeout more likely on large sites. A value that is not a whole number is ignored and one out of range is clamped, with a warning on stderr |
+| `DATTO_ENABLE_MOVE_DEVICE` | No | Set to `true` to offer `datto_move_device`. Unset, the tool is not listed and a call is refused. This server cannot tell an admin caller from any other caller it admits, so turn it on only where your gateway limits the tool to admins, or for a trusted stdio user |
 | `DATTO_SITE_HARDWARE_PAGE_SIZE` | No | Most devices one `datto_site_hardware` call reads (default `100`, allowed `1`-`250`, the Datto RMM API page limit). The tool's `max` argument is capped at this, and its default (50) is lowered to it. Invalid values are handled as for the budget |
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http` |
 | `AUTH_MODE` | No | `env` (image default) or `gateway` (Compose default). Gateway mode requires `X-Datto-API-Key` and `X-Datto-API-Secret` on each `/mcp` request and never falls back to `DATTO_*`. `env` uses those variables only after S2S auth succeeds. |
@@ -158,7 +159,7 @@ is never retried. A rate limit returns
 | `datto_list_sites` | List all sites | Yes |
 | `datto_get_site` | Get site details | Yes |
 | `datto_list_components` | List components (find a componentUid and its expected `variables` for datto_run_quickjob), optionally by name substring | Yes |
-| `datto_run_quickjob` | Run an existing component on a device as a quick job (write). Only components in the account catalogue, only the variables they declare; optional `siteUid` must match the device. Returns a job UID for use with the job tools below | No |
+| `datto_run_quickjob` | Run an existing component on a device as a quick job (write). Only components in the account catalogue, only the variables they declare; optional `siteUid` must match the device when it is checked just before the job is sent (Datto's quick-job request carries no site, so a move in between is not caught). Returns a job UID for use with the job tools below | No |
 | `datto_get_job` | Get status/details for a quick job by UID | Yes |
 | `datto_get_job_components` | Get the components that make up a quick job | Yes |
 | `datto_get_job_results` | Get a quick job's result for a specific device | Yes |
@@ -170,7 +171,7 @@ is never retried. A rate limit returns
 | `datto_site_hardware` | Manufacturer, model and serial number of the devices in one site (reads each device audit, paced for the rate limit; up to 100 devices or 20 s per call by default, see `DATTO_SITE_HARDWARE_*`; continue with `nextOffset` and `listVersion`; a continuation is refused if the site's devices changed in between) | Yes |
 | `datto_get_site_patches` | Get Windows patch installation status across all devices in a site | Yes |
 | `datto_set_device_udf` | Set user-defined fields (udf1-udf300) on a device (write). Checks the device first, refuses UDFs listed in `DATTO_HIDDEN_UDFS`, and reports which UDFs were set or cleared without echoing the values | No |
-| `datto_move_device` | Move a device to another site (write). Checks the device and the target site first | No |
+| `datto_move_device` | Move a device to another site (admin write). Off unless `DATTO_ENABLE_MOVE_DEVICE=true`; checks the device and the target site first | No |
 
 ## Docker
 

@@ -41,6 +41,18 @@ import {
 // Errors
 // ---------------------------------------------------------------------------
 
+/**
+ * True when DATTO_ENABLE_MOVE_DEVICE is `true` (or `1` / `yes`). datto_move_device is off
+ * by default: it moves a device into another site's policies, and this server cannot tell
+ * an admin caller from any other one admitted to its tools. A deployment turns it on only
+ * where its gateway restricts the tool to admins (or for a trusted stdio user).
+ */
+export function moveDeviceEnabled(
+  env: Record<string, string | undefined> = typeof process !== "undefined" && process.env ? process.env : {}
+): boolean {
+  return /^(1|true|yes)$/i.test(env.DATTO_ENABLE_MOVE_DEVICE?.trim() ?? "");
+}
+
 /** Bad tool input. Reported to the caller as is; nothing was sent to Datto. */
 export class WriteValidationError extends Error {
   constructor(message: string) {
@@ -101,7 +113,7 @@ export async function dattoApiWrite(
   // A rejected token is dropped before the body is read, so a truncated 401 body
   // cannot leave it cached for the next call. The write itself is not re-sent.
   if (response.status === 401) {
-    forgetAccessToken(creds);
+    forgetAccessToken(creds, token);
   }
 
   let text: string;

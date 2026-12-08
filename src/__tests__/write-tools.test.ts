@@ -16,7 +16,7 @@
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import worker from "../worker.js";
-import { validateQuickJobVariables } from "../writes.js";
+import { moveDeviceEnabled, validateQuickJobVariables } from "../writes.js";
 import { ipBlockSuspected, noteRateLimited, resetRateLimitState } from "../rate-limit.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
@@ -33,6 +33,8 @@ const realFetch = globalThis.fetch;
 
 beforeEach(() => {
   resetRateLimitState();
+  // datto_move_device is off unless the deployment turns it on; these tests exercise it on.
+  vi.stubEnv("DATTO_ENABLE_MOVE_DEVICE", "true");
 });
 
 afterEach(() => {
@@ -436,6 +438,34 @@ describe("datto_move_device", () => {
     const result = await call("datto_move_device", { deviceUid: "device-1", siteUid: "site-zz" });
     expect(text(result)).toMatch(/No site with UID site-zz/);
     expect(calls.writes).toHaveLength(0);
+  });
+});
+
+describe("datto_move_device when it is not turned on", () => {
+  beforeEach(() => {
+    vi.stubEnv("DATTO_ENABLE_MOVE_DEVICE", undefined);
+  });
+
+  it("is not listed", async () => {
+    const body = await rpc("tools/list", {});
+    const names = (body.result as { tools: { name: string }[] }).tools.map((t) => t.name);
+    expect(names).not.toContain("datto_move_device");
+    expect(names).toContain("datto_run_quickjob");
+  });
+
+  it.each([undefined, "", "false", "0", "on"])("refuses a call with DATTO_ENABLE_MOVE_DEVICE=%s and sends nothing", async (value) => {
+    vi.stubEnv("DATTO_ENABLE_MOVE_DEVICE", value);
+    const calls = stubDatto();
+    const result = await call("datto_move_device", { deviceUid: "device-1", siteUid: "site-b" });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/turned off on this server.*DATTO_ENABLE_MOVE_DEVICE=true.*Nothing was changed/);
+    expect(calls.writes).toHaveLength(0);
+    const reads = vi.mocked(globalThis.fetch).mock.calls.filter(([input]) => String(input).includes("/api/"));
+    expect(reads).toHaveLength(0);
+  });
+
+  it.each(["true", "TRUE", "1", "yes"])("is turned on by DATTO_ENABLE_MOVE_DEVICE=%s", (value) => {
+    expect(moveDeviceEnabled({ DATTO_ENABLE_MOVE_DEVICE: value })).toBe(true);
   });
 });
 

@@ -264,8 +264,14 @@ export interface SiteHardwareResult {
  * waits for this request's slot on the shared pacer, so every request from every call is
  * spaced `gapMs` apart when it is sent, and throws RequestCancelled, so nothing is sent,
  * when the call's time budget is spent or a rate-limit backoff is running.
+ *
+ * Called with `"auth"`, it only checks (no slot is taken): a dependency awaits it that way
+ * before requesting a token on the call's behalf, including the refresh after a 401 that
+ * answers after the call has timed out or a backoff has started, so such a late answer does
+ * not start new traffic. Requests already in flight are not cancelled, so a late 429 is
+ * still seen and recorded.
  */
-export type BeforeSend = () => Promise<void>;
+export type BeforeSend = (stage?: "auth") => Promise<void>;
 
 export interface SiteHardwareDeps {
   /**
@@ -378,20 +384,21 @@ export async function siteHardware(
    * a backoff can start meanwhile. A slot that could not be used within the budget is
    * never taken: an unused slot would hold up every other call.
    */
-  const sendPermit = async (stillWanted?: () => void): Promise<void> => {
+  const sendPermit = async (stillWanted?: () => void, stage?: "auth"): Promise<void> => {
     const check = (): void => {
       stillWanted?.();
       if (pacer.backoffSeconds(now()) > 0) throw new RequestCancelled("backoff");
       if (remaining() <= 0) throw new RequestCancelled("deadline");
     };
     check();
+    if (stage === "auth") return;
     const at = now();
     if (at - started + pacer.waitFor(at) >= budgetMs) throw new RequestCancelled("deadline");
     const wait = pacer.reserve(at, gapMs);
     if (wait > 0) await sleep(wait);
     check();
   };
-  const auditBeforeSend: BeforeSend = () => sendPermit();
+  const auditBeforeSend: BeforeSend = (stage) => sendPermit(undefined, stage);
 
   /**
    * Records a confirmed rate limit from a listing or audit request on the shared pacer,
@@ -446,10 +453,10 @@ export async function siteHardware(
     listing.abort();
   };
   const stopListening = pacer.onBackOff(() => stopListing("backoff"));
-  const listingBeforeSend: BeforeSend = () =>
+  const listingBeforeSend: BeforeSend = (stage) =>
     sendPermit(() => {
       if (listing.signal.aborted) throw new RequestCancelled(listingStop ?? "backoff");
-    });
+    }, stage);
   let listedOrTimeout: unknown[] | typeof TIMED_OUT | typeof STOPPED;
   try {
     // A backoff recorded while a page is pending ends the wait at once (the pending

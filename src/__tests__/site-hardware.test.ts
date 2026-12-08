@@ -529,6 +529,34 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
     expect(sends[1] - sends[0]).toBeGreaterThanOrEqual(300);
   });
 
+  it("checks without taking a slot before a token request, and stops one after a backoff", async () => {
+    const c = clock();
+    let waitAfterAuthCheck = -1;
+    let tokenRequests = 0;
+    const r = await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(2),
+        audit: async (u, beforeSend) => {
+          await beforeSend("auth");
+          waitAfterAuthCheck = c.pacer.waitFor(c.now());
+          await beforeSend();
+          // A 401 answers after another call has started a backoff: no new token is requested.
+          c.pacer.backOff(c.now() + 20_000);
+          await beforeSend("auth");
+          tokenRequests++;
+          return audit(u);
+        },
+        ...c,
+      },
+      { gapMs: 300, budgetMs: 10_000 }
+    );
+    expect(waitAfterAuthCheck).toBe(0); // the auth check reserved no slot
+    expect(tokenRequests).toBe(0);
+    expect(r.returned).toBe(0);
+    expect(r.rateLimited?.retryAfterSeconds).toBeGreaterThan(0);
+  });
+
   it("stops on a presumed IP block without backing off other calls, but backs off for a confirmed one", async () => {
     resetRateLimitState();
     const pc = clock();
