@@ -100,7 +100,7 @@ Copy [`.env.example`](.env.example). Stdio and `AUTH_MODE=env` read vendor crede
 | `DATTO_PLATFORM` | No | API platform: `pinotage`, `merlot`, `concord` (default), `vidal`, `zinfandel`, or `syrah` |
 | `DATTO_HIDDEN_UDFS` | No | User-defined fields to hide in device results (`datto_list_devices`, `datto_get_device`, `datto_find_device`, `datto_get_device_audit`), comma separated (example: `3,4,28`). Each listed UDF that has a value shows as `[hidden]`, so licence keys or passwords kept in UDFs are not handed to callers, and `datto_set_device_udf` refuses to write a listed UDF. Unset hides and refuses nothing |
 | `DATTO_SITE_HARDWARE_BUDGET_MS` | No | Time budget in milliseconds for one `datto_site_hardware` call (default `20000`, allowed `1000`-`300000`). If it runs out after the site's device list has been read, the call returns the devices audited so far and a `nextOffset` to continue from. If it runs out while the device list is still being read, the call returns an error with no `nextOffset` (nothing was audited and there is nothing to continue from); raise the budget if your MCP client or gateway allows longer tool calls. Lower it only if the client times out the tool call first, knowing that a lower budget makes a listing timeout more likely on large sites. A value that is not a whole number is ignored and one out of range is clamped, with a warning on stderr |
-| `DATTO_ENABLE_MOVE_DEVICE` | No | Set to `true` to offer `datto_move_device`. Unset, the tool is not listed and a call is refused. This server cannot tell an admin caller from any other caller it admits, so turn it on only where your gateway limits the tool to admins, or for a trusted stdio user |
+| `DATTO_ENABLE_MOVE_DEVICE` | No | Set to `true` to offer `datto_move_device`. Unset, the tool is not listed and a call is refused. This server cannot tell an admin caller from any other caller it admits, so turn it on only where your gateway limits the tool to admins, or for a trusted stdio user. With Docker Compose, set it in the project `.env`: `docker-compose.yml` forwards only this variable (default `false`), never the whole `.env` |
 | `DATTO_SITE_HARDWARE_PAGE_SIZE` | No | Most devices one `datto_site_hardware` call reads (default `100`, allowed `1`-`250`, the Datto RMM API page limit). The tool's `max` argument is capped at this, and its default (50) is lowered to it. Invalid values are handled as for the budget |
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http` |
 | `AUTH_MODE` | No | `env` (image default) or `gateway` (Compose default). Gateway mode requires `X-Datto-API-Key` and `X-Datto-API-Secret` on each `/mcp` request and never falls back to `DATTO_*`. `env` uses those variables only after S2S auth succeeds. |
@@ -142,7 +142,10 @@ run anything are never annotated as read-only.
 
 The write tools (`datto_resolve_alert`, `datto_run_quickjob`, `datto_set_device_udf`,
 `datto_move_device`) carry `readOnlyHint: false` plus `destructiveHint`, `idempotentHint`
-and `openWorldHint`, so MCP clients and gateways can gate writes, for example behind a
+and `openWorldHint`, so MCP clients and gateways can gate writes. `destructiveHint` is
+`true` for `datto_run_quickjob` and `datto_move_device` and `false` for
+`datto_resolve_alert` and `datto_set_device_udf`, matching a gateway that puts the first two
+in its admin tier and the others in its write tier; for example behind a
 confirmation. Their arguments are checked before anything is sent, unknown arguments are
 refused, and each write is sent to Datto exactly once: a 429, an IP block, a 5xx or a 401
 is never retried. A rate limit returns

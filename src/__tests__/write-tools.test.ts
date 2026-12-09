@@ -145,15 +145,15 @@ describe("write tool annotations", () => {
     }
   });
 
-  it("marks quick jobs, UDF writes, moves and alert resolution destructive", async () => {
+  it("marks quick jobs and moves destructive, and UDF writes and alert resolution not", async () => {
     const body = await rpc("tools/list", {});
     const tools = (body.result as { tools: { name: string; annotations?: Record<string, boolean> }[] })
       .tools;
     const hint = (n: string) => tools.find((t) => t.name === n)?.annotations?.destructiveHint;
     expect(hint("datto_run_quickjob")).toBe(true);
-    expect(hint("datto_set_device_udf")).toBe(true);
+    expect(hint("datto_set_device_udf")).toBe(false);
     expect(hint("datto_move_device")).toBe(true);
-    expect(hint("datto_resolve_alert")).toBe(true);
+    expect(hint("datto_resolve_alert")).toBe(false);
   });
 });
 
@@ -423,7 +423,7 @@ describe("datto_move_device", () => {
     expect(calls.writes).toEqual([
       { method: "PUT", url: `${DATTO_HOST}/api/v2/device/device-1/site/site-b`, body: undefined },
     ]);
-    expect(JSON.parse(text(result))).toMatchObject({ fromSiteUid: "site-a", toSiteUid: "site-b" });
+    expect(JSON.parse(text(result))).toMatchObject({ preflightSiteUid: "site-a", toSiteUid: "site-b" });
   });
 
   it("refuses a move to the site the device is already in", async () => {

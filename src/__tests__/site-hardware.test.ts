@@ -595,16 +595,21 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
   it("does not back off other calls for a presumed block that answers after the deadline", async () => {
     resetRateLimitState();
     const pacer = new AuditPacer();
+    let auditStarted = false;
     await siteHardware(
       "s",
       {
         listDevices: async () => devices(2),
-        audit: () =>
-          new Promise((_, reject) => setTimeout(() => reject(new DattoIpBlockedError("/v2/audit/device/x", 300, true)), 100)),
+        audit: () => {
+          auditStarted = true;
+          return new Promise((_, reject) => setTimeout(() => reject(new DattoIpBlockedError("/v2/audit/device/x", 300, true)), 100));
+        },
         pacer,
       },
       { gapMs: 0, budgetMs: 50 }
     );
+    // The audit was sent, so the late presumed 403 below really is observed (and ignored).
+    expect(auditStarted).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(pacer.backoffSeconds(Date.now())).toBe(0);
   });
@@ -621,11 +626,87 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
     expect(r.returned).toBe(0);
     expect(r.nextOffset).toBe(0);
     expect(r.rateLimited?.message).toMatch(/interrupted the device listing/);
+    // The backoff may come from a 403 IP block, so no status is claimed for it.
+    expect(r.rateLimited?.message).not.toMatch(/HTTP 4\d\d/);
+    expect(r.notes?.join(" ")).not.toMatch(/HTTP 4\d\d/);
     expect(r.rateLimited?.retryAfterSeconds).toBeGreaterThan(0);
     // The page's own late 429 is still recorded.
     rejectPage?.(new DattoRateLimitedError("/v2/site/s/devices", 60));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(pacer.backoffSeconds(Date.now())).toBeGreaterThan(30);
+  });
+
+  it("returns the rows read and the wait as soon as a backoff interrupts a pending audit", async () => {
+    const pacer = new AuditPacer();
+    let rejectAudit: ((e: unknown) => void) | undefined;
+    let audits = 0;
+    const r = await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(3),
+        audit: async (u) => {
+          audits += 1;
+          if (audits === 1) return audit(u);
+          // The second audit ignores everything and stays pending.
+          setTimeout(() => pacer.backOff(Date.now() + 20_000), 10);
+          return new Promise((_, reject) => (rejectAudit = reject));
+        },
+        pacer,
+      },
+      { gapMs: 0, budgetMs: 5_000 }
+    );
+    expect(r.returned).toBe(1);
+    expect(r.nextOffset).toBe(1);
+    expect(r.rateLimited?.retryAfterSeconds).toBeGreaterThan(0);
+    expect(r.rateLimited?.message).toMatch(/while an audit was pending/);
+    expect(r.rateLimited?.message).not.toMatch(/HTTP 4\d\d/);
+    expect(audits).toBe(2);
+    // The pending audit's own late 429 is still recorded.
+    rejectAudit?.(new DattoRateLimitedError("/v2/audit/device/x", 60));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pacer.backoffSeconds(Date.now())).toBeGreaterThan(30);
+  });
+
+  it("reports an audit's own 429 rather than the backoff it records", async () => {
+    const pacer = new AuditPacer();
+    const r = await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(2),
+        audit: async () => {
+          throw new DattoRateLimitedError("/v2/audit/device/x", 42);
+        },
+        pacer,
+      },
+      { gapMs: 0, budgetMs: 5_000 }
+    );
+    expect(r.rateLimited?.retryAfterSeconds).toBe(42);
+    expect(r.rateLimited?.message).toMatch(/HTTP 429/);
+  });
+
+  it("keeps a timed-out scan closed to an abandoned audit, even if the clock moves backwards", async () => {
+    let t = 0;
+    let permit: ((stage?: "auth") => Promise<void>) | undefined;
+    await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(1),
+        audit: async (_u, beforeSend) => {
+          permit = beforeSend;
+          await beforeSend();
+          return new Promise(() => {}); // never answers
+        },
+        pacer: new AuditPacer(),
+        now: () => t,
+        sleep: async () => {},
+      },
+      { gapMs: 0, budgetMs: 50 }
+    );
+    expect(permit).toBeDefined();
+    t = -10_000; // the clock jumps back, so the budget would look unspent again
+    // A late 401 retry of the abandoned audit asks for an auth permit: refused.
+    await expect(permit!("auth")).rejects.toMatchObject({ reason: "deadline" });
+    await expect(permit!()).rejects.toMatchObject({ reason: "deadline" });
   });
 
   it("reads printers and ESXi hosts through their own audit routes and fields", async () => {
@@ -687,6 +768,8 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
     expect(changed.returned).toBe(0);
     expect(changed.nextOffset).toBeUndefined();
     expect(changed.listChanged?.message).toMatch(/changed.*Start again with offset 0/);
+    // The caller's listVersion is never copied into the message.
+    expect(changed.listChanged?.message).not.toContain(String(first.listVersion).slice(0, 8));
     expect(changed.listVersion).not.toBe(first.listVersion);
 
     // A rename that moves a device to another position is a change too.

@@ -230,9 +230,31 @@ export function onRateLimited(listener: (retryAfterSeconds: number) => void): ()
   return () => rateLimitListeners.delete(listener);
 }
 
+/**
+ * Datto's own message for a 403 that is not a rate limit. The SDK names some
+ * of these DattoRmmIpBlockedError and its message then always says "rate limit
+ * violations", so for that error the body Datto sent is used instead.
+ */
+function forbiddenDetail(e: ErrorShape, message: string): string {
+  if (e.name !== "DattoRmmIpBlockedError") return message;
+  const r = e.response;
+  if (r && typeof r === "object" && typeof (r as { message?: unknown }).message === "string") {
+    return (r as { message: string }).message;
+  }
+  return bodyText(r) || "Forbidden";
+}
+
 function describeRateLimit(error: unknown): { message: string; retryAfterSeconds?: number } {
   const message = error instanceof Error ? error.message : String(error);
-  if (!isRateLimitError(error)) return { message };
+  if (!isRateLimitError(error)) {
+    // A 403 that is not a rate limit is a permission denial: say so with the
+    // vendor's status and message, never with the IP-block wording.
+    if (typeof error === "object" && error !== null && (error as ErrorShape).statusCode === 403) {
+      const detail = forbiddenDetail(error as ErrorShape, message);
+      return { message: /HTTP 403/.test(detail) ? detail : `HTTP 403 Forbidden: ${detail}` };
+    }
+    return { message };
+  }
   const e = error as ErrorShape;
   if (isConfirmedRateLimit(e)) noteRateLimited();
   const stated = /(try again in )(\d+)( s)/i.exec(message);

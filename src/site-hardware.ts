@@ -363,8 +363,14 @@ export function hardwareFromAudit(
  *   returns the rows read so far and `nextOffset`, the position in the hostname-sorted list
  *   of the first device not read. Call again with that `offset` (and the result's
  *   `listVersion`) to continue.
- * - A rate limit, from this call or reported by any other tool, stops it without retrying
- *   and returns `rateLimited` with how long to wait, plus `nextOffset` to continue from.
+ * - A rate limit on the device listing's own request (its 429, or a confirmed IP block)
+ *   rejects with that vendor error, like any other listing failure: there is no
+ *   `rateLimited` and no `nextOffset`, since the list is not usable. The error carries
+ *   the vendor's status and wait (see rateLimitDetails).
+ * - Any other rate limit stops it without retrying and returns `rateLimited` with how long
+ *   to wait, plus `nextOffset` to continue from: an audit's own 429 or IP block, or a
+ *   backoff another request recorded (before the listing, while it ran, or while an audit
+ *   was pending).
  * - With `opts.listVersion` and a list that has changed since, nothing is read and
  *   `listChanged` says to start again at offset 0.
  */
@@ -382,7 +388,18 @@ export async function siteHardware(
   const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS;
   const pacer = deps.pacer ?? sharedAuditPacer;
   const started = now();
-  const remaining = () => budgetMs - (now() - started);
+  /**
+   * Once this call stops waiting for a request (its time budget ran out, or a backoff ended
+   * an audit wait), it is closed for good: a request it abandoned must not be sent, nor
+   * start a token request after a late 401, even if the clock then moves backwards.
+   */
+  let closed: "deadline" | "backoff" | undefined;
+  const remaining = () => {
+    if (closed) return 0;
+    const left = budgetMs - (now() - started);
+    if (left <= 0) closed = "deadline";
+    return left;
+  };
   /**
    * The send permit (see BeforeSend): checks the backoff and the budget, waits for this
    * request's slot on the shared pacer, then checks again, since the wait can overrun and
@@ -391,6 +408,7 @@ export async function siteHardware(
    */
   const sendPermit = async (stillWanted?: () => void, stage?: "auth"): Promise<void> => {
     const check = (): void => {
+      if (closed) throw new RequestCancelled(closed);
       stillWanted?.();
       if (pacer.backoffSeconds(now()) > 0) throw new RequestCancelled("backoff");
       if (remaining() <= 0) throw new RequestCancelled("deadline");
@@ -437,12 +455,12 @@ export async function siteHardware(
     rateLimited: {
       message:
         (interrupted
-          ? "A Datto RMM rate limit (HTTP 429) interrupted the device listing, so the list is incomplete and nothing was audited. "
-          : "Datto RMM rate-limited another request (HTTP 429), so the site's devices were not listed. ") +
+          ? "A Datto RMM rate limit reported by another request interrupted the device listing, so the list is incomplete and nothing was audited. "
+          : "Datto RMM rate-limited another request, so the site's devices were not listed. ") +
         `Try again in ${seconds} s.`,
       retryAfterSeconds: seconds,
     },
-    notes: [`Stopped before listing the devices: Datto RMM rate-limited the requests (HTTP 429). Try again in ${seconds} s, continuing with offset ${offset}.`],
+    notes: [`Stopped before listing the devices: a Datto RMM rate limit is in effect. Try again in ${seconds} s, continuing with offset ${offset}.`],
   });
 
   const listLimit = opts.listLimit ?? SITE_DEVICE_LIST_LIMIT;
@@ -524,7 +542,7 @@ export async function siteHardware(
   // devices without any sign, so refuse and ask for a fresh start instead.
   if (opts.listVersion !== undefined && opts.listVersion !== listVersion) {
     const message =
-      `The devices in site ${siteUid} have changed since listVersion ${opts.listVersion.slice(0, 40)} ` +
+      `The devices in site ${siteUid} have changed since the listVersion given ` +
       `(a device was added, removed, moved or renamed), so offset ${offset} no longer points at the same device. ` +
       "Nothing was read. Start again with offset 0 and no listVersion.";
     return {
@@ -560,12 +578,10 @@ export async function siteHardware(
     if (backoff > 0) {
       stoppedAt = offset + i;
       rateLimited = {
-        message:
-          "Datto RMM rate-limited another datto_site_hardware call (HTTP 429), so no more audits were sent. " +
-          `Try again in ${backoff} s.`,
+        message: `Datto RMM rate-limited another request, so no more audits were sent. Try again in ${backoff} s.`,
         retryAfterSeconds: backoff,
       };
-      notes.push(`Stopped: Datto RMM rate-limited the requests (HTTP 429). Try again in ${backoff} s, continuing with offset ${stoppedAt}.`);
+      notes.push(`Stopped: a Datto RMM rate limit is in effect. Try again in ${backoff} s, continuing with offset ${stoppedAt}.`);
       break;
     }
     const base = {
@@ -577,8 +593,34 @@ export async function siteHardware(
     };
     try {
       // The permit (auditBeforeSend) waits for this request's slot right before it is sent.
-      const audit = await withDeadline(observeRateLimit(deps.audit(d.uid, auditBeforeSend, d.deviceClass)), remaining());
+      // A backoff recorded while the audit is pending ends the wait at once: the request
+      // cannot be cancelled, but its late answer is still observed for a rate limit. The
+      // race is attached before the observer, so the audit's own error (say its 429) is what
+      // this call reports, not the backoff that error then records.
+      const auditStop = new AbortController();
+      const stopAuditWait = pacer.onBackOff(() => auditStop.abort());
+      let audit: unknown;
+      try {
+        const auditRequest = deps.audit(d.uid, auditBeforeSend, d.deviceClass);
+        const auditOrStop = untilAborted(auditRequest, auditStop.signal);
+        observeRateLimit(auditRequest);
+        audit = await withDeadline(auditOrStop, remaining());
+      } finally {
+        stopAuditWait();
+      }
+      if (audit === STOPPED) {
+        closed ??= "backoff";
+        stoppedAt = offset + i;
+        const seconds = Math.max(1, pacer.backoffSeconds(now()));
+        rateLimited = {
+          message: `Datto RMM rate-limited another request while an audit was pending, so no more audits were sent. Try again in ${seconds} s.`,
+          retryAfterSeconds: seconds,
+        };
+        notes.push(`Stopped: a Datto RMM rate limit is in effect. Try again in ${seconds} s, continuing with offset ${stoppedAt}.`);
+        break;
+      }
       if (audit === TIMED_OUT) {
+        closed ??= "deadline";
         stoppedAt = offset + i;
         notes.push(
           `Stopped at the time limit while waiting for an audit, after ${rows.length} devices; continue with offset ${stoppedAt}.`
@@ -593,10 +635,10 @@ export async function siteHardware(
         if (error.reason === "backoff") {
           const seconds = Math.max(1, pacer.backoffSeconds(now()));
           rateLimited = {
-            message: `Datto RMM rate-limited another request (HTTP 429), so no more audits were sent. Try again in ${seconds} s.`,
+            message: `Datto RMM rate-limited another request, so no more audits were sent. Try again in ${seconds} s.`,
             retryAfterSeconds: seconds,
           };
-          notes.push(`Stopped: Datto RMM rate-limited the requests (HTTP 429). Try again in ${seconds} s, continuing with offset ${stoppedAt}.`);
+          notes.push(`Stopped: a Datto RMM rate limit is in effect. Try again in ${seconds} s, continuing with offset ${stoppedAt}.`);
         } else {
           notes.push(`Stopped at the time limit after ${rows.length} devices; continue with offset ${stoppedAt}.`);
         }
@@ -612,7 +654,7 @@ export async function siteHardware(
         if (isConfirmedRateLimitError(error)) pacer.backOff(now() + (retryAfterSeconds ?? 60) * 1000);
         stoppedAt = offset + i;
         notes.push(
-          `Stopped: Datto RMM rate-limited the requests (HTTP 429). Try again in ${retryAfterSeconds ?? 60} s, ` +
+          `Stopped: Datto RMM rate-limited this audit (${message.slice(0, 120)}). Try again in ${retryAfterSeconds ?? 60} s, ` +
             `continuing with offset ${stoppedAt}.`
         );
         break;

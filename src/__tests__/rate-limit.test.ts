@@ -179,7 +179,8 @@ describe("describeError", () => {
     resetRateLimitState();
     const forbidden = Object.assign(new Error("Access forbidden (403): no scope"), { statusCode: 403 });
     expect(isRateLimitError(forbidden)).toBe(false);
-    expect(describeError(forbidden)).toBe("Access forbidden (403): no scope");
+    // A permission 403 states the vendor status, then the vendor message.
+    expect(describeError(forbidden)).toBe("HTTP 403 Forbidden: Access forbidden (403): no scope");
   });
 });
 
@@ -412,6 +413,11 @@ describe("a 403 that only says \"blocked\"", () => {
         response,
       });
     expect(isRateLimitError(sdkBlock({ message: "Access blocked" }))).toBe(false);
+    // Not a rate limit: the text gives the vendor's status and message, not the IP-block wording.
+    const denied = describeError(sdkBlock({ message: "Access blocked" }));
+    expect(denied).toBe("HTTP 403 Forbidden: Access blocked");
+    expect(denied).not.toMatch(/rate limit|IP/i);
+    expect(ipBlockSuspected()).toBe(false);
     expect(isRateLimitError(sdkBlock({ message: "Rate limit exceeded, IP blocked" }))).toBe(true);
     expect(ipBlockSuspected()).toBe(false);
     rateLimitDetails(sdkBlock({ message: "Rate limit exceeded, IP blocked" }));

@@ -69,7 +69,7 @@ describe("datto_set_device_udf", () => {
     expect(tool).toBeDefined();
     expect(tool?.annotations).toEqual({
       readOnlyHint: false,
-      destructiveHint: true,
+      destructiveHint: false,
       idempotentHint: true,
       openWorldHint: true,
     });
