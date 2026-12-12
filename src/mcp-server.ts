@@ -1239,7 +1239,7 @@ export function createMcpServer(
                 }
               : redacted;
             return {
-              content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+              content: [{ type: "text", text: JSON.stringify(payload) }],
             };
           }
 
@@ -1275,7 +1275,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(deviceListView(devices ?? []), null, 2) },
+              { type: "text", text: JSON.stringify(deviceListView(devices ?? [])) },
             ],
           };
         }
@@ -1346,7 +1346,7 @@ export function createMcpServer(
           // UDFs named in DATTO_HIDDEN_UDFS (licence keys, passwords, ...) are hidden.
           return {
             content: [
-              { type: "text", text: JSON.stringify(redactUdfs(device ?? {}, hiddenUdfKeys()), null, 2) },
+              { type: "text", text: JSON.stringify(redactUdfs(device ?? {}, hiddenUdfKeys())) },
             ],
           };
         }
@@ -1403,7 +1403,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(alerts ?? [], null, 2) },
+              { type: "text", text: JSON.stringify(alerts ?? []) },
             ],
           };
         }
@@ -1434,7 +1434,7 @@ export function createMcpServer(
           );
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1445,7 +1445,7 @@ export function createMcpServer(
           const sites = await collectItems(client.account.sitesAll(), max);
           return {
             content: [
-              { type: "text", text: JSON.stringify(sites ?? [], null, 2) },
+              { type: "text", text: JSON.stringify(sites ?? []) },
             ],
           };
         }
@@ -1454,7 +1454,7 @@ export function createMcpServer(
           const { siteUid } = args as { siteUid: string };
           const site = await client.sites.get(siteUid);
           return {
-            content: [{ type: "text", text: JSON.stringify(site, null, 2) }],
+            content: [{ type: "text", text: JSON.stringify(site) }],
           };
         }
 
@@ -1553,7 +1553,7 @@ export function createMcpServer(
           );
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1638,7 +1638,7 @@ export function createMcpServer(
           const job = await client.jobs.get(jobUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(job ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(job ?? {}) },
             ],
           };
         }
@@ -1650,7 +1650,7 @@ export function createMcpServer(
             content: [
               {
                 type: "text",
-                text: JSON.stringify(components ?? [], null, 2),
+                text: JSON.stringify(components ?? []),
               },
             ],
           };
@@ -1664,7 +1664,7 @@ export function createMcpServer(
           const result = await client.jobs.results(jobUid, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1677,7 +1677,7 @@ export function createMcpServer(
           const stdout = await client.jobs.stdout(jobUid, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(stdout ?? "", null, 2) },
+              { type: "text", text: JSON.stringify(stdout ?? "") },
             ],
           };
         }
@@ -1690,7 +1690,7 @@ export function createMcpServer(
           const stderr = await client.jobs.stderr(jobUid, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(stderr ?? "", null, 2) },
+              { type: "text", text: JSON.stringify(stderr ?? "") },
             ],
           };
         }
@@ -1714,7 +1714,7 @@ export function createMcpServer(
           );
           return {
             content: [
-              { type: "text", text: JSON.stringify(result, null, 2) },
+              { type: "text", text: JSON.stringify(result) },
             ],
           };
         }
@@ -1723,7 +1723,7 @@ export function createMcpServer(
         case "datto_list_activity_logs": {
           const result = await listActivityLogs(creds, (args ?? {}) as ListActivityLogsOptions);
           return {
-            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+            content: [{ type: "text", text: JSON.stringify(result) }],
           };
         }
 
@@ -1742,7 +1742,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(audit ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(audit ?? {}) },
             ],
           };
         }
@@ -1750,12 +1750,12 @@ export function createMcpServer(
         // Read directly: the SDK reads only the first page (device-inventory.ts).
         case "datto_list_device_software": {
           const result = await listDeviceSoftware(creds, (args ?? {}) as Record<string, unknown>);
-          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
         }
 
         case "datto_list_device_filters": {
           const result = await listDeviceFilters(creds, (args ?? {}) as Record<string, unknown>);
-          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
         }
 
         // Not wrapped by the SDK yet (see src/patches.ts's header comment) -
@@ -1766,7 +1766,7 @@ export function createMcpServer(
           const result = await getDevicePatches(creds, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1800,8 +1800,8 @@ export function createMcpServer(
 Partial result:
 ` +
                     (markersEnabled()
-                      ? wrapUntrustedContent("datto_site_hardware", JSON.stringify(result, null, 2))
-                      : JSON.stringify(result, null, 2)),
+                      ? wrapUntrustedContent("datto_site_hardware", JSON.stringify(result))
+                      : JSON.stringify(result)),
                 },
               ],
               isError: true,
@@ -1810,7 +1810,7 @@ Partial result:
                 : {}),
             };
           }
-          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
         }
 
         case "datto_get_site_patches": {
@@ -1818,7 +1818,7 @@ Partial result:
           const result = await getSitePatches(creds, siteUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
