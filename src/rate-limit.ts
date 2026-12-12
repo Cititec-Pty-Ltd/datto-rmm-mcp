@@ -177,17 +177,19 @@ export function isRateLimitError(error: unknown): boolean {
 }
 
 /**
- * Fixes the rate-limit decision for an error that ends a call now but is
- * reported later, possibly after the cooldown has run out. A 403 taken to be
+ * Makes the one rate-limit decision for an error that ends a call now but is
+ * reported later, possibly after the cooldown has run out. Returns the error
+ * to throw for a rate limit, or undefined for any other error, so the caller
+ * uses a single cooldown read both to stop and to classify. A 403 taken to be
  * the block only because of the cooldown becomes a presumed
  * DattoIpBlockedError: still a rate limit when reported, and still unable to
- * renew the cooldown. Any other error, and a confirmed rate limit, is
- * returned unchanged.
+ * renew the cooldown. A confirmed rate limit is returned unchanged.
  */
 export function settleRateLimit(error: unknown): unknown {
-  if (!isRateLimitError(error)) return error;
+  if (typeof error !== "object" || error === null) return undefined;
   const e = error as ErrorShape;
   if (e instanceof DattoIpBlockedError || isConfirmedRateLimit(e)) return error;
+  if (e.statusCode !== 403 || !ipBlockSuspected()) return undefined;
   const detail = typeof e.message === "string" ? e.message : String(error);
   return new DattoIpBlockedError(detail, IP_BLOCK_WAIT_SECONDS, true);
 }
