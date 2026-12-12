@@ -24,18 +24,17 @@
 
 import type { Platform } from "@wyre-ai/node-datto-rmm";
 import type { DattoCredentials } from "./mcp-server.js";
-import { DattoRateLimitedError, RATE_LIMIT_WAIT_SECONDS, retryAfterSeconds } from "./rate-limit.js";
+import {
+  DattoIpBlockedError,
+  DattoRateLimitedError,
+  IP_BLOCK_WAIT_SECONDS,
+  RATE_LIMIT_WAIT_SECONDS,
+  ipBlockSuspected,
+  looksLikeIpBlock,
+  noteRateLimited,
+  retryAfterSeconds,
+} from "./rate-limit.js";
 import { credentialCacheKey } from "./component-catalogue.js";
-
-/** A 429 is reported, never retried (Datto blocks the IP when calls continue after one). */
-function throwIfRateLimited(response: Response, path: string): void {
-  if (response.status === 429) {
-    throw new DattoRateLimitedError(
-      path,
-      retryAfterSeconds(response.headers.get("retry-after")) ?? RATE_LIMIT_WAIT_SECONDS
-    );
-  }
-}
 
 export const PLATFORM_URLS: Record<Platform, string> = {
   pinotage: "https://pinotage-api.centrastage.net",
@@ -59,6 +58,40 @@ export const PLATFORM_URLS: Record<Platform, string> = {
 // valid key with a wrong secret would be served the cached token of whoever
 // last authenticated with that key.
 const tokenCache = new Map<string, { accessToken: string; expiresAt: number }>();
+
+/**
+ * A 429 or an IP-block 403 is reported, never retried (Datto blocks the IP
+ * when calls continue after a 429). A 403 is the IP block when its body says
+ * so or when it arrives during the cooldown after a 429; any other 403 is
+ * left to the caller's ordinary error path.
+ */
+async function throwIfRateLimited(response: Response, path: string): Promise<void> {
+  if (response.status === 429) {
+    const seconds = retryAfterSeconds(response.headers.get("retry-after")) ?? RATE_LIMIT_WAIT_SECONDS;
+    // The body is never read: cancel it (without waiting) so the connection is released.
+    void response.body?.cancel().catch(() => {});
+    noteRateLimited();
+    throw new DattoRateLimitedError(path, seconds);
+  }
+  if (response.status === 403) {
+    // Whether the cooldown is running is decided when the 403 arrives, not
+    // after its body is read: a request that starts the cooldown meanwhile
+    // must not turn this permissions error into a presumed block.
+    const suspected = ipBlockSuspected();
+    // Read a copy: the caller may still need the body for its own error. A truncated
+    // body reads as empty, so the cooldown check below still applies.
+    const confirmed = looksLikeIpBlock(await response.clone().text().catch(() => ""));
+    if (confirmed) {
+      noteRateLimited();
+      throw new DattoIpBlockedError(path);
+    }
+    // A bare 403 during the cooldown is presumed to be the block. It reports
+    // the usual wait but does not restart the cooldown (only a 429 or a
+    // confirmed block does), so a permissions error cannot keep itself
+    // looking like a rate limit.
+    if (suspected) throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
+  }
+}
 
 function tokenCacheKey(creds: DattoCredentials): string {
   return credentialCacheKey(creds, PLATFORM_URLS[creds.platform]);
@@ -87,7 +120,7 @@ export async function getAccessToken(creds: DattoCredentials): Promise<string> {
     }).toString(),
   });
 
-  throwIfRateLimited(response, "/auth/oauth/token");
+  await throwIfRateLimited(response, "/auth/oauth/token");
   if (!response.ok) {
     // Drain the body (Datto's own OAuth error detail) without relaying it -
     // this can propagate straight through to an MCP tool-call result, and an
@@ -136,8 +169,24 @@ export interface PatchesResponse {
  * handed back for paging (`pageDetails.nextPageUrl`). A full URL must point
  * at this credential set's own platform API - the bearer token is never sent
  * to any other host, whatever a response body says.
+ *
+ * `beforeSend`, when given, is awaited immediately before every request that goes
+ * to Datto (after authentication, and again before the one retry after a 401) and
+ * may throw to stop it, so a caller's pacing, deadline and backoff apply to each
+ * request as it is sent rather than only before the token await. It is also
+ * awaited with `"auth"` before any token request made for this call (the first,
+ * and the refresh after a 401): that is a check only, so a call that has been
+ * cancelled (its deadline passed, or a backoff started) while a request was in
+ * flight does not go on to request a new token.
+ *
+ * A request already sent is never cancelled: its answer is still read, so a late
+ * 429 is still reported to whoever observes the call.
  */
-export async function dattoApiGet<T>(creds: DattoCredentials, pathOrUrl: string): Promise<T> {
+export async function dattoApiGet<T>(
+  creds: DattoCredentials,
+  pathOrUrl: string,
+  beforeSend?: (stage?: "auth") => void | Promise<void>
+): Promise<T> {
   const apiUrl = PLATFORM_URLS[creds.platform];
   let url: string;
   if (/^https?:\/\//i.test(pathOrUrl)) {
@@ -149,24 +198,28 @@ export async function dattoApiGet<T>(creds: DattoCredentials, pathOrUrl: string)
     url = `${apiUrl}/api${pathOrUrl}`;
   }
 
+  await beforeSend?.("auth");
   const token = await getAccessToken(creds);
 
+  await beforeSend?.();
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
 
-  throwIfRateLimited(response, new URL(url).pathname);
+  await throwIfRateLimited(response, new URL(url).pathname);
   if (response.status === 401) {
     // Token may have been invalidated server-side - retry once with a fresh
     // one. Only this credential set's entry, not the whole cache - other
     // customers' still-valid cached tokens shouldn't be forced to
     // re-authenticate because of one unrelated 401.
-    tokenCache.delete(tokenCacheKey(creds));
+    forgetAccessToken(creds, token);
+    await beforeSend?.("auth");
     const retryToken = await getAccessToken(creds);
+    await beforeSend?.();
     const retryResponse = await fetch(url, {
       headers: { Authorization: `Bearer ${retryToken}` },
     });
-    throwIfRateLimited(retryResponse, new URL(url).pathname);
+    await throwIfRateLimited(retryResponse, new URL(url).pathname);
     if (!retryResponse.ok) {
       throw new Error(`Datto RMM API error: ${retryResponse.status} ${retryResponse.statusText}`);
     }
@@ -195,7 +248,13 @@ export function getSitePatches(creds: DattoCredentials, siteUid: string): Promis
   return fetchPatches(creds, `/v2/site/${encodeURIComponent(siteUid)}/patches`);
 }
 
-/** Drops this credential set's cached token, so the next call fetches a fresh one. */
-export function forgetAccessToken(creds: DattoCredentials): void {
-  tokenCache.delete(tokenCacheKey(creds));
+/**
+ * Drops this credential set's cached token, so the next call fetches a fresh one.
+ * With `rejected`, only if the cache still holds that token: a late 401 must not
+ * discard a token another request has already refreshed.
+ */
+export function forgetAccessToken(creds: DattoCredentials, rejected?: string): void {
+  const key = tokenCacheKey(creds);
+  if (rejected !== undefined && tokenCache.get(key)?.accessToken !== rejected) return;
+  tokenCache.delete(key);
 }
