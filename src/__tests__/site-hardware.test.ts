@@ -40,6 +40,25 @@ function clock() {
   };
 }
 
+describe("siteHardware online status", () => {
+  it("reads online, or isOnline when a device record only carries that", async () => {
+    const r = await siteHardware(
+      "s",
+      {
+        listDevices: async () => [
+          { uid: "uid-a", hostname: "A", online: false },
+          { uid: "uid-b", hostname: "B", isOnline: true },
+          { uid: "uid-c", hostname: "C" },
+        ],
+        audit: async (u) => audit(u),
+        ...clock(),
+      },
+      {}
+    );
+    expect(r.devices.map((d) => d.online)).toEqual([false, true, undefined]);
+  });
+});
+
 describe("siteHardware ordering, shared pacing and deadline", () => {
   it("breaks hostname ties by device UID, whatever order the list arrives in", async () => {
     const a = { uid: "uid-a", hostname: "PC" };
@@ -937,7 +956,12 @@ describe("siteHardwareConfig", () => {
     expect(r.budgetMs).toBe(DEFAULT_BUDGET_MS);
     expect(r.pageSize).toBe(DEFAULT_PAGE_SIZE);
     expect(r.warnings).toHaveLength(2);
-    expect(r.warnings[0]).toMatch(/DATTO_SITE_HARDWARE_BUDGET_MS="20s" is not a whole number/);
+    expect(r.warnings[0]).toMatch(/DATTO_SITE_HARDWARE_BUDGET_MS is not a whole number; using the default/);
+  });
+
+  it("does not repeat an invalid value in the warning", () => {
+    const r = siteHardwareConfig({ DATTO_SITE_HARDWARE_BUDGET_MS: "not-a-number-secret-value" });
+    expect(r.warnings.join(" ")).not.toContain("not-a-number-secret-value");
   });
 });
 

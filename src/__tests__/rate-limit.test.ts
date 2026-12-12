@@ -237,6 +237,11 @@ describe("retryAfterSeconds", () => {
     expect(retryAfterSeconds("soon", now)).toBeUndefined();
     expect(retryAfterSeconds("-3", now)).toBeUndefined();
   });
+
+  it("treats a value too large for a whole number of seconds as absent", () => {
+    expect(retryAfterSeconds("1000000000000000000000")).toBeUndefined();
+    expect(retryAfterSeconds("86400")).toBe(86400);
+  });
 });
 
 describe("a stated wait below 1 s", () => {

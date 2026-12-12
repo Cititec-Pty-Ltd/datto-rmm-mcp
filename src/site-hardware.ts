@@ -30,7 +30,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { rateLimitDetails, isConfirmedRateLimitError, isRateLimitError, onRateLimited } from "./rate-limit.js";
+import { rateLimitDetails, isConfirmedRateLimitError, onRateLimited, settleRateLimit } from "./rate-limit.js";
 
 /** Devices read per call when the caller does not pass `max` (never more than the page size). */
 export const DEFAULT_MAX_DEVICES = 50;
@@ -199,7 +199,8 @@ function envInt(
   const raw = env[name]?.trim();
   if (!raw) return fallback;
   if (!/^\d+$/.test(raw)) {
-    warnings.push(`${name}="${raw.slice(0, 40)}" is not a whole number; using the default ${fallback}.`);
+    // The value itself is not repeated: a secret pasted into the wrong setting must not reach the logs.
+    warnings.push(`${name} is not a whole number; using the default ${fallback}.`);
     return fallback;
   }
   const n = Number(raw);
@@ -318,6 +319,14 @@ function str(v: unknown): string | null {
   return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
 }
 
+/** A site device's online flag: `online` as Datto sends it, or `isOnline` as the SDK types it. */
+function onlineOf(d: unknown): boolean | undefined {
+  const online = field(d, "online");
+  if (typeof online === "boolean") return online;
+  const isOnline = field(d, "isOnline");
+  return typeof isOnline === "boolean" ? isOnline : undefined;
+}
+
 /** Clamps a caller-supplied number to a whole number within [lo, hi], or the fallback. */
 export function clampInt(v: unknown, fallback: number, lo: number, hi: number): number {
   const n = typeof v === "number" && Number.isFinite(v) ? Math.floor(v) : fallback;
@@ -432,9 +441,10 @@ export async function siteHardware(
    */
   const observeRateLimit = <T>(request: Promise<T>): Promise<T> => {
     request.catch((error: unknown) => {
-      if (!isRateLimitError(error)) return;
-      const { retryAfterSeconds } = rateLimitDetails(error);
-      if (isConfirmedRateLimitError(error)) pacer.backOff(now() + (retryAfterSeconds ?? 60) * 1000);
+      const rateLimit = settleRateLimit(error);
+      if (rateLimit === undefined) return;
+      const { retryAfterSeconds } = rateLimitDetails(rateLimit);
+      if (isConfirmedRateLimitError(rateLimit)) pacer.backOff(now() + (retryAfterSeconds ?? 60) * 1000);
     });
     return request;
   };
@@ -521,7 +531,7 @@ export async function siteHardware(
       hostname: str(field(d, "hostname")) ?? "",
       deviceType: str(field(field(d, "deviceType"), "category")) ?? undefined,
       deviceClass: str(field(d, "deviceClass")) ?? undefined,
-      online: typeof field(d, "online") === "boolean" ? (field(d, "online") as boolean) : undefined,
+      online: onlineOf(d),
     }))
     .filter(
       (
@@ -644,14 +654,16 @@ export async function siteHardware(
         }
         break;
       }
-      if (isRateLimitError(error)) {
+      // One cooldown read decides both that this call stops and how it is reported.
+      const rateLimit = settleRateLimit(error);
+      if (rateLimit !== undefined) {
         // Never retried: continuing after a 429 gets the source IP blocked. This call stops
         // either way; a presumed block (a bare 403 during the cooldown) is reported but does
         // not back off other calls (see observeRateLimit).
-        const { message, retryAfterSeconds } = rateLimitDetails(error);
+        const { message, retryAfterSeconds } = rateLimitDetails(rateLimit);
         rateLimited = { message, retryAfterSeconds };
         // Concurrent calls sharing the pacer stop too, instead of sending queued audits.
-        if (isConfirmedRateLimitError(error)) pacer.backOff(now() + (retryAfterSeconds ?? 60) * 1000);
+        if (isConfirmedRateLimitError(rateLimit)) pacer.backOff(now() + (retryAfterSeconds ?? 60) * 1000);
         stoppedAt = offset + i;
         notes.push(
           `Stopped: Datto RMM rate-limited this audit (${message.slice(0, 120)}). Try again in ${retryAfterSeconds ?? 60} s, ` +

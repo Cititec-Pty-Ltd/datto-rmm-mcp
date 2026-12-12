@@ -179,6 +179,9 @@ async function collectItems<T>(
   return items;
 }
 
+/** Largest page the Datto RMM API returns for a device list. */
+const SITE_DEVICE_PAGE_MAX = 250;
+
 /** The audit route segment for a Datto device class: printers and ESXi hosts have their own. */
 function auditRouteFor(deviceClass?: string): "printer" | "esxihost" | "device" {
   const cls = deviceClass?.toLowerCase();
@@ -188,7 +191,10 @@ function auditRouteFor(deviceClass?: string): "printer" | "esxihost" | "device" 
 /**
  * Lists a site's devices page by page (at most `max`), awaiting `beforeSend` right before
  * every page request (after authentication) so the pages share the hardware scans' pacing,
- * and stopping as soon as `signal` is aborted. Each next page is the `nextPageUrl` Datto returns.
+ * and stopping as soon as `signal` is aborted. The first request asks for the largest page
+ * (SITE_DEVICE_PAGE_MAX); each next page is the `nextPageUrl` Datto returns. A
+ * `nextPageUrl` already read means Datto did not reach the last page, so the listing
+ * fails as incomplete instead of being returned as the whole site.
  *
  * Pages are read with dattoApiGet, one attempt each: the SDK re-sends a read once after a
  * 5xx, and that retry would not check the shared backoff.
@@ -201,8 +207,10 @@ async function listSiteDevicesPaced(
   beforeSend: BeforeSend
 ): Promise<unknown[]> {
   const items: unknown[] = [];
-  let next: string | null = `/v2/site/${encodeURIComponent(siteUid)}/devices`;
+  let next: string | null = `/v2/site/${encodeURIComponent(siteUid)}/devices?max=${SITE_DEVICE_PAGE_MAX}`;
+  const read = new Set<string>();
   while (next && items.length < max) {
+    read.add(next);
     if (signal.aborted) break;
     const response: { devices?: unknown[]; pageDetails?: { nextPageUrl?: string | null } } = await dattoApiGet(
       creds,
@@ -212,7 +220,13 @@ async function listSiteDevicesPaced(
     items.push(...(response.devices ?? []));
     if (signal.aborted) break;
     const following: string | null = response.pageDetails?.nextPageUrl ?? null;
-    next = following && following !== next ? following : null;
+    if (following && read.has(following)) {
+      throw new Error(
+        `Datto RMM returned a device page link for site ${siteUid} that had already been read, so the device list ` +
+          "is incomplete. Nothing was audited and there is no offset to continue from. Try again later."
+      );
+    }
+    next = following;
   }
   return items.slice(0, max);
 }

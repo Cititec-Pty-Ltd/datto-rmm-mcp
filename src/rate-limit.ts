@@ -105,7 +105,7 @@ export function looksLikeIpBlock(text: string): boolean {
   return /rate[\s_-]?limit|too many requests/i.test(text);
 }
 
-/** Whole seconds from a Retry-After header (seconds or HTTP date), at least 1; undefined if absent or invalid. */
+/** Whole seconds from a Retry-After header (seconds or HTTP date), at least 1; undefined if absent, invalid or not a safe integer. */
 export function retryAfterSeconds(value: string | null, now: number = Date.now()): number | undefined {
   if (value === null) return undefined;
   const trimmed = value.trim();
@@ -118,7 +118,9 @@ export function retryAfterSeconds(value: string | null, now: number = Date.now()
     if (Number.isNaN(date)) return undefined;
     ms = date - now;
   }
-  return Math.max(1, Math.ceil(ms / 1000));
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  // A value too large to print as a whole number (say 1e+21) is treated as absent.
+  return Number.isSafeInteger(seconds) ? seconds : undefined;
 }
 
 interface ErrorShape {

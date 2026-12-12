@@ -384,6 +384,27 @@ describe("writes are sent once and never retried", () => {
     expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
   });
 
+  it("judges a 403 by the cooldown when it arrives, not after its body is read", async () => {
+    // Another request starts the cooldown while this permissions 403's body is being read.
+    stubDatto(() => {
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            noteRateLimited();
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: "Forbidden" })));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      return new Response(body, { status: 403, headers: { "Content-Type": "application/json" } });
+    });
+    const result = await call("datto_resolve_alert", { alertUid: "alert-1" });
+    expect(ipBlockSuspected()).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+    expect(text(result)).toMatch(/HTTP 403.*Not retried/);
+  });
+
   it.each([500, 200])("a %i whose body is cut off still reports the HTTP status, and is not re-sent", async (status) => {
     const calls = stubDatto(
       () =>

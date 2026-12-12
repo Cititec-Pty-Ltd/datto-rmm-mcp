@@ -97,6 +97,10 @@ export async function dattoApiWrite(
     // reported as a failed write instead.
     redirect: "manual",
   });
+  // Whether a 403 falls in the IP-block cooldown is decided when it arrives, not after its
+  // body is read: a request that starts the cooldown meanwhile must not turn this
+  // permissions error into a presumed block.
+  const suspected = response.status === 403 && ipBlockSuspected();
 
   if (response.status === 429) {
     // Status and Retry-After are all a 429 needs. Report it at once and discard the
@@ -122,7 +126,7 @@ export async function dattoApiWrite(
   } catch (error) {
     // A truncated body must not hide a 403 that the cooldown says is the IP block.
     // Presumed only, so it does not renew the cooldown.
-    if (response.status === 403 && ipBlockSuspected()) {
+    if (suspected) {
       throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
     }
     // Otherwise report the status Datto sent (a body cut off mid-read must not turn an
@@ -144,7 +148,7 @@ export async function dattoApiWrite(
     }
     // Presumed from the cooldown only: reported as the block, but it does not
     // restart the cooldown (see throwIfRateLimited in patches.ts).
-    if (ipBlockSuspected()) throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
+    if (suspected) throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
   }
   if (!response.ok) {
     throw new Error(

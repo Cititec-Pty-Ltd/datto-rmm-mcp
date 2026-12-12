@@ -80,11 +80,11 @@ describe("datto_site_hardware tool", () => {
     const text = body.result?.content?.[0]?.text ?? "";
 
     expect(body.result?.isError).toBe(true);
-    // The wait is whatever the SDK reports (some versions ignore Retry-After and say 60 s);
-    // what matters is that the structured value and the message agree.
+    // Audits are direct reads (dattoApiGet), so the wait is the 429's Retry-After, and the
+    // structured value and the message agree.
     const wait = body.result?.structuredContent?.retry_after_seconds as number;
     expect(body.result?.structuredContent?.error_type).toBe("rate_limited");
-    expect(wait).toBeGreaterThan(0);
+    expect(wait).toBe(20);
     expect(text.startsWith("Error: ")).toBe(true);
     expect(text).toMatch(/HTTP 429/);
     expect(text).toContain(`Try again in ${wait} s.`);
@@ -214,6 +214,48 @@ describe("datto_site_hardware device listing", () => {
   });
 });
 
+describe("datto_site_hardware device listing pages", () => {
+  it("asks for the largest page on the first request", async () => {
+    const seen = stubSite(1);
+    hardwareResult(await rpc("tools/call", { name: "datto_site_hardware", arguments: { siteUid: SITE } }));
+    const first = seen.find((u) => u.includes("/devices"));
+    expect(first && new URL(first).searchParams.get("max")).toBe("250");
+  });
+
+  it("reports the listing as incomplete when Datto repeats a page link", async () => {
+    const pages: string[] = [];
+    const audits: string[] = [];
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith(`${DATTO_HOST}/auth/oauth/token`)) {
+        return json({ access_token: "fake-token", token_type: "bearer", expires_in: 3600 });
+      }
+      if (url.startsWith(`${DATTO_HOST}/api/v2/site/${SITE}/devices`)) {
+        pages.push(url);
+        // Page 1 points to page 2, and page 2 points back to page 1.
+        const onSecond = new URL(url).searchParams.get("page") === "2";
+        return json({
+          pageDetails: {
+            count: 1,
+            nextPageUrl: onSecond
+              ? `${DATTO_HOST}/api/v2/site/${SITE}/devices?page=1&max=250`
+              : `${DATTO_HOST}/api/v2/site/${SITE}/devices?page=2&max=250`,
+          },
+          devices: [onSecond ? { uid: "dev-b", hostname: "B" } : { uid: "dev-a", hostname: "A" }],
+        });
+      }
+      audits.push(url);
+      return json({ systemInfo: { manufacturer: "HP" } });
+    }) as typeof fetch;
+
+    const body = await rpc("tools/call", { name: "datto_site_hardware", arguments: { siteUid: SITE } });
+    expect(body.result?.isError).toBe(true);
+    expect(body.result?.content?.[0]?.text).toMatch(/already been read, so the device list is incomplete/);
+    expect(pages).toHaveLength(3);
+    expect(audits).toHaveLength(0);
+  });
+});
+
 describe("datto_site_hardware single-attempt reads", () => {
   it.each(["audit", "listing"])("sends a %s request that gets a 5xx only once (no SDK retry)", async (which) => {
     const sent: string[] = [];
@@ -304,7 +346,8 @@ describe("datto_site_hardware configuration", () => {
     expect(tool?.description).toContain("up to 100 devices per call (default 50)");
     stubSite(1);
     hardwareResult(await rpc("tools/call", { name: "datto_site_hardware", arguments: { siteUid: SITE } }));
-    expect(errors.mock.calls.flat().join(" ")).toMatch(/DATTO_SITE_HARDWARE_PAGE_SIZE="lots" is not a whole number/);
+    expect(errors.mock.calls.flat().join(" ")).toMatch(/DATTO_SITE_HARDWARE_PAGE_SIZE is not a whole number/);
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("lots");
     errors.mockRestore();
   });
 });
