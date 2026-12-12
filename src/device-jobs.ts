@@ -46,7 +46,7 @@
 
 import type { DattoCredentials } from "./mcp-server.js";
 import { dattoApiGet } from "./patches.js";
-import { isRateLimitError, settleRateLimit } from "./rate-limit.js";
+import { settleRateLimit } from "./rate-limit.js";
 
 /** Default look-back window when `since` is omitted. */
 export const DEFAULT_LOOKBACK_DAYS = 7;
@@ -296,10 +296,12 @@ export async function listDeviceJobs(
       lookup = raw && typeof raw === "object" ? { kind: "ok", result: raw } : { kind: "missing" };
     } catch (error) {
       // A 429 or IP block ends the whole call: carrying on with the other
-      // lookups is what gets the IP blocked. The decision is settled here, so
-      // a 403 presumed to be the block is still reported as one if the
-      // cooldown ends before the tool handler reports it.
-      if (isRateLimitError(error)) throw settleRateLimit(error);
+      // lookups is what gets the IP blocked. The cooldown is read once, here:
+      // the same result stops the listing and is what gets reported, so a 403
+      // presumed to be the block is still reported as one if the cooldown ends
+      // before the tool handler reports it.
+      const rateLimit = settleRateLimit(error);
+      if (rateLimit !== undefined) throw rateLimit;
       lookup = isNotFound(error)
         ? { kind: "missing" }
         : { kind: "failed", message: error instanceof Error ? error.message : String(error) };

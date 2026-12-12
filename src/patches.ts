@@ -78,6 +78,10 @@ async function throwIfRateLimited(response: Response, path: string): Promise<voi
     throw new DattoRateLimitedError(path, seconds);
   }
   if (response.status === 403) {
+    // Whether the cooldown is running is decided when the 403 arrives, not
+    // after its body is read: a request that starts the cooldown meanwhile
+    // must not turn this permissions error into a presumed block.
+    const suspected = ipBlockSuspected();
     // Read a copy: the caller may still need the body for its own error. A truncated
     // body reads as empty, so the cooldown check below still applies.
     const confirmed = looksLikeIpBlock(await response.clone().text().catch(() => ""));
@@ -89,7 +93,7 @@ async function throwIfRateLimited(response: Response, path: string): Promise<voi
     // the usual wait but does not restart the cooldown (only a 429 or a
     // confirmed block does), so a permissions error cannot keep itself
     // looking like a rate limit.
-    if (ipBlockSuspected()) throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
+    if (suspected) throw new DattoIpBlockedError(path, IP_BLOCK_WAIT_SECONDS, true);
   }
 }
 
