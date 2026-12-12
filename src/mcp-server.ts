@@ -33,7 +33,7 @@ import {
   buildAlertCard,
 } from "./alert-card.js";
 import { ALERT_CARD_HTML } from "./generated/alert-card-html.js";
-import { PLATFORM_URLS, getDevicePatches, getSitePatches } from "./patches.js";
+import { PLATFORM_URLS, dattoApiGet, getDevicePatches, getSitePatches } from "./patches.js";
 import {
   cachedClient,
   credentialCacheKey,
@@ -59,7 +59,13 @@ import {
   type ListActivityLogsOptions,
 } from "./activity-logs.js";
 import { rateLimitDetails } from "./rate-limit.js";
-import { siteHardware, DEFAULT_MAX_DEVICES, MAX_DEVICES_LIMIT, SITE_DEVICE_LIST_LIMIT } from "./site-hardware.js";
+import {
+  siteHardware,
+  siteHardwareConfig,
+  DEFAULT_MAX_DEVICES,
+  SITE_DEVICE_LIST_LIMIT,
+  type BeforeSend,
+} from "./site-hardware.js";
 import { deviceListView, hiddenUdfKeys, redactUdfs } from "./udf-redact.js";
 import {
   WriteValidationError,
@@ -179,6 +185,18 @@ function createClient(creds: DattoCredentials): DattoRmmClient {
   );
 }
 
+/** Environment warnings already logged, so each is reported once per process. */
+const loggedConfigWarnings = new Set<string>();
+
+/** Logs invalid DATTO_SITE_HARDWARE_* values to stderr (stdout carries the stdio transport). */
+function warnSiteHardwareConfig(warnings: string[]): void {
+  for (const warning of warnings) {
+    if (loggedConfigWarnings.has(warning)) continue;
+    loggedConfigWarnings.add(warning);
+    console.error(`[datto-rmm-mcp] ${warning}`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Helper to collect items from async iterator
 // ---------------------------------------------------------------------------
@@ -196,6 +214,58 @@ async function collectItems<T>(
     if (items.length >= max) break;
   }
   return items;
+}
+
+/** Largest page the Datto RMM API returns for a device list. */
+const SITE_DEVICE_PAGE_MAX = 250;
+
+/** The audit route segment for a Datto device class: printers and ESXi hosts have their own. */
+function auditRouteFor(deviceClass?: string): "printer" | "esxihost" | "device" {
+  const cls = deviceClass?.toLowerCase();
+  return cls === "printer" ? "printer" : cls === "esxihost" ? "esxihost" : "device";
+}
+
+/**
+ * Lists a site's devices page by page (at most `max`), awaiting `beforeSend` right before
+ * every page request (after authentication) so the pages share the hardware scans' pacing,
+ * and stopping as soon as `signal` is aborted. The first request asks for the largest page
+ * (SITE_DEVICE_PAGE_MAX); each next page is the `nextPageUrl` Datto returns. A
+ * `nextPageUrl` already read means Datto did not reach the last page, so the listing
+ * fails as incomplete instead of being returned as the whole site.
+ *
+ * Pages are read with dattoApiGet, one attempt each: the SDK re-sends a read once after a
+ * 5xx, and that retry would not check the shared backoff.
+ */
+async function listSiteDevicesPaced(
+  creds: DattoCredentials,
+  siteUid: string,
+  max: number,
+  signal: AbortSignal,
+  beforeSend: BeforeSend
+): Promise<unknown[]> {
+  const items: unknown[] = [];
+  let next: string | null = `/v2/site/${encodeURIComponent(siteUid)}/devices?max=${SITE_DEVICE_PAGE_MAX}`;
+  const read = new Set<string>();
+  while (next && items.length < max) {
+    read.add(next);
+    if (signal.aborted) break;
+    const response: { devices?: unknown[]; pageDetails?: { nextPageUrl?: string | null } } = await dattoApiGet(
+      creds,
+      next,
+      beforeSend
+    );
+    items.push(...(response.devices ?? []));
+    if (signal.aborted) break;
+    const following: string | null = response.pageDetails?.nextPageUrl ?? null;
+    if (following && read.has(following)) {
+      throw new Error(
+        `Datto RMM returned a device page link for site ${siteUid} that had already been read, so the device list ` +
+          "is incomplete. Nothing was audited and there is no offset to continue from. Try again later."
+      );
+    }
+    next = following;
+  }
+  return items.slice(0, max);
 }
 
 // ---------------------------------------------------------------------------
@@ -558,6 +628,9 @@ export function createMcpServer(
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    // DATTO_SITE_HARDWARE_PAGE_SIZE sets the per-call device cap shown below.
+    const siteHardwarePageSize = siteHardwareConfig().pageSize;
+    const siteHardwareDefaultMax = Math.min(DEFAULT_MAX_DEVICES, siteHardwarePageSize);
     return {
       tools: [
         {
@@ -1119,9 +1192,10 @@ export function createMcpServer(
           description:
             "Manufacturer, model and serial number of the devices in one site (with hostname, device type and online state). " +
             "The device list and device details do not include manufacturer or model; this reads each device's audit, " +
-            `paced to stay inside Datto's rate limit, up to ${MAX_DEVICES_LIMIT} devices per call (default ${DEFAULT_MAX_DEVICES}). ` +
+            `paced to stay inside Datto's rate limit, up to ${siteHardwarePageSize} devices per call (default ${siteHardwareDefaultMax}). ` +
             "Use it to find devices by manufacturer or model, or with none recorded. When the result has nextOffset, " +
-            "call again with that offset to continue. Devices are sorted by hostname.",
+            "call again with that offset and the result's listVersion to continue; if the site's devices changed in between, " +
+            "the call is refused and you start again at offset 0. Devices are sorted by hostname.",
           annotations: { readOnlyHint: true },
           inputSchema: {
             type: "object",
@@ -1130,8 +1204,13 @@ export function createMcpServer(
               offset: { type: "number", description: "Start at this position in the hostname-sorted list (default 0)", default: 0 },
               max: {
                 type: "number",
-                description: `Most devices to read in this call (default ${DEFAULT_MAX_DEVICES}, max ${MAX_DEVICES_LIMIT})`,
-                default: DEFAULT_MAX_DEVICES,
+                description: `Most devices to read in this call (default ${siteHardwareDefaultMax}, max ${siteHardwarePageSize})`,
+                default: siteHardwareDefaultMax,
+              },
+              listVersion: {
+                type: "string",
+                description:
+                  "The listVersion of the result you are continuing from (with its nextOffset). Refuses the call if the site's devices have changed since.",
               },
             },
             required: ["siteUid"],
@@ -1772,19 +1851,46 @@ export function createMcpServer(
         }
 
         case "datto_site_hardware": {
-          const { siteUid, offset, max } = args as { siteUid: string; offset?: number; max?: number };
+          const { siteUid, offset, max, listVersion } = args as {
+            siteUid: string;
+            offset?: number;
+            max?: number;
+            listVersion?: unknown;
+          };
           if (!siteUid?.trim()) {
             return { content: [{ type: "text", text: "Error: siteUid must not be empty" }], isError: true };
           }
+          // DATTO_SITE_HARDWARE_BUDGET_MS / DATTO_SITE_HARDWARE_PAGE_SIZE; a bad value is reported once.
+          const config = siteHardwareConfig();
+          warnSiteHardwareConfig(config.warnings);
           const result = await siteHardware(
             siteUid,
             {
               // One more than the limit, so a site larger than the limit is reported as truncated.
-              listDevices: () => collectItems(client.sites.devicesAll(siteUid), SITE_DEVICE_LIST_LIMIT + 1),
-              audit: (deviceUid) => client.audit.device(deviceUid),
+              listDevices: (signal, beforeSend) =>
+                listSiteDevicesPaced(creds, siteUid, SITE_DEVICE_LIST_LIMIT + 1, signal, beforeSend),
+              // One attempt per audit (dattoApiGet), not the SDK, whose 5xx retry would
+              // ignore a backoff recorded by another call in the meantime. Printers and ESXi
+              // hosts have their own audit routes; every other class uses the device audit.
+              audit: (deviceUid, beforeSend, deviceClass) =>
+                dattoApiGet(creds, `/v2/audit/${auditRouteFor(deviceClass)}/${encodeURIComponent(deviceUid)}`, beforeSend),
             },
-            { offset, max }
+            {
+              offset,
+              max,
+              budgetMs: config.budgetMs,
+              pageSize: config.pageSize,
+              ...(typeof listVersion === "string" && listVersion.trim() ? { listVersion: listVersion.trim() } : {}),
+            }
           );
+          if (result.listChanged) {
+            return {
+              content: [{ type: "text", text: `Error: ${result.listChanged.message}
+
+${JSON.stringify(result)}` }],
+              isError: true,
+            };
+          }
           if (result.rateLimited) {
             // A rate limit is an error, so callers (and the host's shared limiter) back off before
             // continuing; the rows read so far are kept after the message.

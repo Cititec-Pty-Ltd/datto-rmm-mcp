@@ -5,17 +5,31 @@
  * Datto RMM host stubbed, and check that a 429 makes exactly one request and
  * the tool error says "HTTP 429" and "Try again in N s.".
  */
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import worker from "../worker.js";
-import { describeError, isRateLimitError, rateLimitDetails, retryAfterSeconds } from "../rate-limit.js";
+import {
+  describeError,
+  ipBlockSuspected,
+  isRateLimitError,
+  noteRateLimited,
+  rateLimitDetails,
+  resetRateLimitState,
+  retryAfterSeconds,
+  settleRateLimit,
+} from "../rate-limit.js";
+import { listDeviceJobs } from "../device-jobs.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const ENV = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
-const DEVICE = "76a3ba3b-0000-4000-8000-000000000001";
+const DEVICE = "00000000-0000-4000-8000-0000000000d1";
 const JOB_A = "a1000000-0000-4000-8000-000000000001";
 const JOB_B = "a2000000-0000-4000-8000-000000000002";
 
 const realFetch = globalThis.fetch;
+
+beforeEach(() => {
+  resetRateLimitState();
+});
 
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -161,9 +175,12 @@ describe("describeError", () => {
       statusCode: 429,
     });
     expect(describeError(sayWait)).toBe(sayWait.message);
+    // That 429 starts the IP-block cooldown; outside it a bare 403 is a permissions error.
+    resetRateLimitState();
     const forbidden = Object.assign(new Error("Access forbidden (403): no scope"), { statusCode: 403 });
     expect(isRateLimitError(forbidden)).toBe(false);
-    expect(describeError(forbidden)).toBe("Access forbidden (403): no scope");
+    // A permission 403 states the vendor status, then the vendor message.
+    expect(describeError(forbidden)).toBe("HTTP 403 Forbidden: Access forbidden (403): no scope");
   });
 });
 
@@ -202,10 +219,10 @@ describe("retry_after_seconds on the structured tool error", () => {
 
 describe("rateLimitDetails", () => {
   it("reports an IP block's cooldown and clamps a stated 0 to 1", () => {
-    const blocked = Object.assign(new Error("IP blocked"), { name: "DattoRmmIpBlockedError", statusCode: 403, cooldownMs: 300_000 });
+    const blocked = Object.assign(new Error("IP blocked due to rate limit violations"), { name: "DattoRmmIpBlockedError", statusCode: 403, cooldownMs: 300_000 });
     expect(rateLimitDetails(blocked).retryAfterSeconds).toBe(300);
     const zero = Object.assign(new Error("HTTP 429. Try again in 0 s."), { statusCode: 429 });
-    expect(rateLimitDetails(zero).retryAfterSeconds).toBe(1);
+    expect(rateLimitDetails(zero)).toEqual({ message: "HTTP 429. Try again in 1 s.", retryAfterSeconds: 1 });
     expect(rateLimitDetails(new Error("plain")).retryAfterSeconds).toBeUndefined();
   });
 });
@@ -219,5 +236,287 @@ describe("retryAfterSeconds", () => {
     expect(retryAfterSeconds(null, now)).toBeUndefined();
     expect(retryAfterSeconds("soon", now)).toBeUndefined();
     expect(retryAfterSeconds("-3", now)).toBeUndefined();
+  });
+
+  it("treats a value too large for a whole number of seconds as absent", () => {
+    expect(retryAfterSeconds("1000000000000000000000")).toBeUndefined();
+    expect(retryAfterSeconds("86400")).toBe(86400);
+  });
+});
+
+describe("a stated wait below 1 s", () => {
+  it("says 1 s in the text and in retry_after_seconds", () => {
+    const zero = Object.assign(new Error("Datto RMM rate-limited the request (HTTP 429). Try again in 0 s. Detail: /x"), {
+      statusCode: 429,
+    });
+    const { message, retryAfterSeconds: n } = rateLimitDetails(zero);
+    expect(message).toContain("Try again in 1 s.");
+    expect(message).not.toContain("Try again in 0 s.");
+    expect(n).toBe(1);
+  });
+});
+
+type ToolResult = {
+  content?: { text?: string }[];
+  isError?: boolean;
+  structuredContent?: { error_type?: string; retry_after_seconds?: number };
+};
+
+async function toolResult(name: string, args: Record<string, unknown>): Promise<ToolResult | undefined> {
+  return ((await (await call(name, args)).json()) as { result?: ToolResult }).result;
+}
+
+const forbidden = (body: string, contentType = "text/plain") =>
+  new Response(body, { status: 403, headers: { "Content-Type": contentType } });
+
+describe("IP-block 403 on a direct call", () => {
+  const PATCHES = `${DATTO_HOST}/api/v2/device/${DEVICE}/patches`;
+
+  it("is reported as a rate limit when the body says the IP is blocked", async () => {
+    const seen = stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("IP blocked due to rate limit violations") : undefined));
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(seen).toHaveLength(1);
+    expect(result?.isError).toBe(true);
+    expect(result?.content?.[0]?.text).toContain("blocked this IP after rate-limit violations (HTTP 403 Forbidden). Not retried. Try again in 300 s.");
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+  });
+
+  it("is reported as a rate limit during the cooldown after a 429, even with a bare body", async () => {
+    stubFetch((url) => (url.startsWith(PATCHES) ? tooMany({ "Retry-After": "30" }) : undefined));
+    await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(ipBlockSuspected()).toBe(true);
+
+    stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("Forbidden") : undefined));
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(result?.content?.[0]?.text).toContain("(HTTP 403 Forbidden)");
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+  });
+
+  it("does not restart the cooldown for a bare 403 that is only presumed to be the block", async () => {
+    // A 429 50 s ago with a 60 s cooldown leaves 10 s.
+    noteRateLimited(60, Date.now() - 50_000);
+    stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("Forbidden") : undefined));
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+    expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
+  });
+
+  it("does restart the cooldown for a 403 whose body confirms the block", async () => {
+    noteRateLimited(60, Date.now() - 50_000);
+    stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("IP blocked due to rate limit violations") : undefined));
+    await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(ipBlockSuspected(Date.now() + 11_000)).toBe(true);
+  });
+
+  it("is still the IP block during the cooldown when the 403 body is truncated", async () => {
+    noteRateLimited(60, Date.now() - 50_000);
+    stubFetch((url) =>
+      url.startsWith(PATCHES)
+        ? new Response(new ReadableStream<Uint8Array>({ start(c) { c.error(new TypeError("terminated")); } }), { status: 403 })
+        : undefined
+    );
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+    expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
+  });
+
+  it("judges the cooldown when the 403 arrives, not after its body is read", async () => {
+    // Another request starts the cooldown while this permissions 403's body
+    // is still being read. It must stay a permissions error.
+    stubFetch((url) => {
+      if (!url.startsWith(PATCHES)) return undefined;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            noteRateLimited();
+            controller.enqueue(new TextEncoder().encode("Forbidden"));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      return new Response(body, { status: 403, headers: { "Content-Type": "text/plain" } });
+    });
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(ipBlockSuspected()).toBe(true);
+    expect(result?.isError).toBe(true);
+    expect(result?.content?.[0]?.text).toContain("Datto RMM API error: 403");
+    expect(result?.structuredContent).toBeUndefined();
+  });
+
+  it("leaves a permissions 403 alone when no rate limit has been seen", async () => {
+    stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("Forbidden") : undefined));
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(result?.isError).toBe(true);
+    expect(result?.content?.[0]?.text).toContain("Datto RMM API error: 403");
+    expect(result?.structuredContent).toBeUndefined();
+  });
+});
+
+describe("IP-block 403 through the SDK", () => {
+  const JOB = `${DATTO_HOST}/api/v2/job/job-123`;
+
+  it("is a rate limit when a plain-text body says the IP is blocked for a rate limit", async () => {
+    stubFetch((url) => (url === JOB ? forbidden("Your IP has been blocked: rate limit exceeded") : undefined));
+    const result = await toolResult("datto_get_job", { jobUid: "job-123" });
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+  });
+
+  it("is a rate limit during the cooldown after a 429, and a permissions error otherwise", async () => {
+    stubFetch((url) => (url === JOB ? jsonResponse({ message: "Forbidden" }, 403) : undefined));
+    expect((await toolResult("datto_get_job", { jobUid: "job-123" }))?.structuredContent).toBeUndefined();
+
+    noteRateLimited();
+    const result = await toolResult("datto_get_job", { jobUid: "job-123" });
+    expect(result?.content?.[0]?.text).toContain("(HTTP 403 Forbidden). Try again in 300 s.");
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+  });
+
+  it("ends datto_list_device_jobs at the first IP-block 403 instead of looking up the other jobs", async () => {
+    noteRateLimited();
+    const now = Math.floor(Date.now() / 1000);
+    const seen = stubFetch((url) => {
+      if (url.startsWith(`${DATTO_HOST}/api/v2/activity-logs?`)) {
+        return jsonResponse({
+          pageDetails: { count: 2, nextPageUrl: null },
+          activities: [activity(JOB_A, now - 60), activity(JOB_B, now - 120)],
+        });
+      }
+      if (url.includes("/results/")) return jsonResponse({ message: "Forbidden" }, 403);
+      return undefined;
+    });
+
+    const result = await toolResult("datto_list_device_jobs", { deviceUid: DEVICE });
+    expect(seen.filter((u) => u.includes("/results/"))).toHaveLength(1);
+    expect(result?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+  });
+
+  it("a bare 403 outside the cooldown is not a rate limit", () => {
+    const err = Object.assign(new Error("Access forbidden (403): Forbidden"), { statusCode: 403, response: { message: "Forbidden" } });
+    expect(isRateLimitError(err)).toBe(false);
+    noteRateLimited(60, Date.now() - 61_000);
+    expect(isRateLimitError(err)).toBe(false);
+    noteRateLimited();
+    expect(isRateLimitError(err)).toBe(true);
+  });
+});
+
+describe("a 403 that only says \"blocked\"", () => {
+  const PATCHES = `${DATTO_HOST}/api/v2/device/${DEVICE}/patches`;
+  const JOB = `${DATTO_HOST}/api/v2/job/job-123`;
+
+  it("on a direct call outside the cooldown is a permissions error and starts no cooldown", async () => {
+    stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("Access blocked for this user") : undefined));
+    const result = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(result?.content?.[0]?.text).toContain("Datto RMM API error: 403");
+    expect(result?.structuredContent).toBeUndefined();
+    expect(ipBlockSuspected()).toBe(false);
+  });
+
+  it("through the SDK outside the cooldown is a permissions error and starts no cooldown", async () => {
+    // The SDK itself names this an IP block, because its JSON message contains "blocked".
+    stubFetch((url) => (url === JOB ? jsonResponse({ message: "Access blocked for this user" }, 403) : undefined));
+    const result = await toolResult("datto_get_job", { jobUid: "job-123" });
+    expect(result?.isError).toBe(true);
+    expect(result?.structuredContent).toBeUndefined();
+    expect(ipBlockSuspected()).toBe(false);
+  });
+
+  it("during the cooldown is presumed to be the block but does not renew the cooldown", async () => {
+    noteRateLimited(60, Date.now() - 50_000); // 10 s left
+    stubFetch((url) => (url === JOB ? jsonResponse({ message: "Access blocked for this user" }, 403) : undefined));
+    const sdk = await toolResult("datto_get_job", { jobUid: "job-123" });
+    expect(sdk?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+    stubFetch((url) => (url.startsWith(PATCHES) ? forbidden("Access blocked for this user") : undefined));
+    const direct = await toolResult("datto_get_device_patches", { deviceUid: DEVICE });
+    expect(direct?.structuredContent).toEqual({ error_type: "rate_limited", retry_after_seconds: 300 });
+    expect(ipBlockSuspected(Date.now() + 11_000)).toBe(false);
+  });
+
+  it("is judged by the body Datto sent, not the SDK's own \"rate limit violations\" wording", () => {
+    const sdkBlock = (response: unknown) =>
+      Object.assign(new Error("IP has been blocked due to rate limit violations: detail"), {
+        name: "DattoRmmIpBlockedError",
+        statusCode: 403,
+        cooldownMs: 300_000,
+        response,
+      });
+    expect(isRateLimitError(sdkBlock({ message: "Access blocked" }))).toBe(false);
+    // Not a rate limit: the text gives the vendor's status and message, not the IP-block wording.
+    const denied = describeError(sdkBlock({ message: "Access blocked" }));
+    expect(denied).toBe("HTTP 403 Forbidden: Access blocked");
+    expect(denied).not.toMatch(/rate limit|IP/i);
+    expect(ipBlockSuspected()).toBe(false);
+    expect(isRateLimitError(sdkBlock({ message: "Rate limit exceeded, IP blocked" }))).toBe(true);
+    expect(ipBlockSuspected()).toBe(false);
+    rateLimitDetails(sdkBlock({ message: "Rate limit exceeded, IP blocked" }));
+    expect(ipBlockSuspected()).toBe(true);
+  });
+});
+
+describe("settleRateLimit", () => {
+  const sdkForbidden = () =>
+    Object.assign(new Error("Access forbidden (403): Forbidden"), { name: "DattoRmmForbiddenError", statusCode: 403, response: { message: "Forbidden" } });
+
+  it("keeps a presumed block a rate limit after the cooldown ends, without renewing it", () => {
+    noteRateLimited();
+    const settled = settleRateLimit(sdkForbidden());
+    resetRateLimitState();
+    expect(isRateLimitError(sdkForbidden())).toBe(false);
+    expect(rateLimitDetails(settled).retryAfterSeconds).toBe(300);
+    expect(ipBlockSuspected()).toBe(false);
+  });
+
+  it("returns undefined for an error that is not a rate limit, and a confirmed rate limit unchanged", () => {
+    expect(settleRateLimit(sdkForbidden())).toBeUndefined();
+    expect(settleRateLimit(new Error("boom"))).toBeUndefined();
+    const tooManyErr = Object.assign(new Error("slow down"), { statusCode: 429 });
+    expect(settleRateLimit(tooManyErr)).toBe(tooManyErr);
+  });
+
+  it("lets datto_list_device_jobs report a presumed block after the cooldown has ended", async () => {
+    noteRateLimited();
+    const now = Math.floor(Date.now() / 1000);
+    stubFetch((url) =>
+      url.startsWith(`${DATTO_HOST}/api/v2/activity-logs?`)
+        ? jsonResponse({ pageDetails: { count: 1, nextPageUrl: null }, activities: [activity(JOB_A, now - 60)] })
+        : undefined
+    );
+    const creds = { apiKey: ENV.DATTO_API_KEY, apiSecretKey: ENV.DATTO_API_SECRET, platform: "concord" as const };
+    const error = await listDeviceJobs(creds, DEVICE, async () => {
+      throw sdkForbidden();
+    }).catch((e: unknown) => e);
+    // The cooldown runs out before the tool handler reports the error.
+    resetRateLimitState();
+    expect(rateLimitDetails(error)).toMatchObject({ retryAfterSeconds: 300 });
+    expect(ipBlockSuspected()).toBe(false);
+  });
+
+  it("reads the cooldown once per error, so it cannot end between stopping the listing and classifying", async () => {
+    noteRateLimited();
+    const now = Math.floor(Date.now() / 1000);
+    stubFetch((url) =>
+      url.startsWith(`${DATTO_HOST}/api/v2/activity-logs?`)
+        ? jsonResponse({ pageDetails: { count: 1, nextPageUrl: null }, activities: [activity(JOB_A, now - 60)] })
+        : undefined
+    );
+    const creds = { apiKey: ENV.DATTO_API_KEY, apiSecretKey: ENV.DATTO_API_SECRET, platform: "concord" as const };
+    const realNow = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    let error: unknown;
+    try {
+      error = await listDeviceJobs(creds, DEVICE, async () => {
+        // The first cooldown read after this 403 is inside the window; every
+        // later read is after it has ended.
+        let reads = 0;
+        clock.mockImplementation(() => (reads++ === 0 ? realNow : realNow + 400_000));
+        throw sdkForbidden();
+      }).catch((e: unknown) => e);
+    } finally {
+      clock.mockRestore();
+    }
+    resetRateLimitState();
+    expect(rateLimitDetails(error)).toMatchObject({ retryAfterSeconds: 300 });
+    expect((error as { presumed?: unknown }).presumed).toBe(true);
   });
 });
