@@ -949,7 +949,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(devices ?? [], null, 2) },
+              { type: "text", text: JSON.stringify(devices ?? []) },
             ],
           };
         }
@@ -1019,7 +1019,7 @@ export function createMcpServer(
           const device = await client.devices.get(deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(device ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(device ?? {}) },
             ],
           };
         }
@@ -1061,7 +1061,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(alerts ?? [], null, 2) },
+              { type: "text", text: JSON.stringify(alerts ?? []) },
             ],
           };
         }
@@ -1087,7 +1087,7 @@ export function createMcpServer(
           const result = await client.alerts.resolve(alertUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1098,7 +1098,7 @@ export function createMcpServer(
           const sites = await collectItems(client.account.sitesAll(), max);
           return {
             content: [
-              { type: "text", text: JSON.stringify(sites ?? [], null, 2) },
+              { type: "text", text: JSON.stringify(sites ?? []) },
             ],
           };
         }
@@ -1107,7 +1107,7 @@ export function createMcpServer(
           const { siteUid } = args as { siteUid: string };
           const site = await client.sites.get(siteUid);
           return {
-            content: [{ type: "text", text: JSON.stringify(site, null, 2) }],
+            content: [{ type: "text", text: JSON.stringify(site) }],
           };
         }
 
@@ -1188,7 +1188,7 @@ export function createMcpServer(
           );
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1198,7 +1198,7 @@ export function createMcpServer(
           const job = await client.jobs.get(jobUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(job ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(job ?? {}) },
             ],
           };
         }
@@ -1210,7 +1210,7 @@ export function createMcpServer(
             content: [
               {
                 type: "text",
-                text: JSON.stringify(components ?? [], null, 2),
+                text: JSON.stringify(components ?? []),
               },
             ],
           };
@@ -1224,7 +1224,7 @@ export function createMcpServer(
           const result = await client.jobs.results(jobUid, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1237,7 +1237,7 @@ export function createMcpServer(
           const stdout = await client.jobs.stdout(jobUid, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(stdout ?? "", null, 2) },
+              { type: "text", text: JSON.stringify(stdout ?? "") },
             ],
           };
         }
@@ -1250,7 +1250,7 @@ export function createMcpServer(
           const stderr = await client.jobs.stderr(jobUid, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(stderr ?? "", null, 2) },
+              { type: "text", text: JSON.stringify(stderr ?? "") },
             ],
           };
         }
@@ -1274,7 +1274,7 @@ export function createMcpServer(
           );
           return {
             content: [
-              { type: "text", text: JSON.stringify(result, null, 2) },
+              { type: "text", text: JSON.stringify(result) },
             ],
           };
         }
@@ -1294,7 +1294,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(audit ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(audit ?? {}) },
             ],
           };
         }
@@ -1307,7 +1307,7 @@ export function createMcpServer(
           const result = await getDevicePatches(creds, deviceUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
@@ -1317,7 +1317,7 @@ export function createMcpServer(
           const result = await getSitePatches(creds, siteUid);
           return {
             content: [
-              { type: "text", text: JSON.stringify(result ?? {}, null, 2) },
+              { type: "text", text: JSON.stringify(result ?? {}) },
             ],
           };
         }
