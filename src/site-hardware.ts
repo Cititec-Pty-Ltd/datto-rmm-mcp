@@ -368,6 +368,8 @@ export function hardwareFromAudit(
  * - A budget that runs out while the device list is still being read throws an Error (no
  *   `nextOffset`: there is nothing to continue from, and the list is not usable). Try again,
  *   with a larger budget if the client allows it.
+ * - A budget that runs out before the first audit of the call is read throws an Error and
+ *   logs a line to stderr: continuing from the same offset could repeat forever.
  * - A budget that runs out after the list was read, including while an audit is pending,
  *   returns the rows read so far and `nextOffset`, the position in the hostname-sorted list
  *   of the first device not read. Call again with that `offset` (and the result's
@@ -679,6 +681,24 @@ export async function siteHardware(
         error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
       });
     }
+  }
+
+  // No progress: the budget ran out before a single audit was read (often because listing
+  // a large site took most of it). Returning 0 rows and nextOffset === offset would let a
+  // caller that continues from nextOffset repeat the same call forever, so fail instead
+  // and say how to get past it. A rate-limit stop is not this case: it says how long to wait.
+  if (rows.length === 0 && slice.length > 0 && stoppedAt === offset && rateLimited === undefined) {
+    const elapsedMs = now() - started;
+    console.error(
+      `[datto-rmm-mcp] datto_site_hardware made no progress: site ${siteUid}, offset ${offset}, ` +
+        `${all.length} devices listed, ${elapsedMs} ms of a ${budgetMs} ms budget used before the first audit`
+    );
+    throw new Error(
+      `Reading the hardware of site ${siteUid} made no progress: the ${Math.ceil(budgetMs / 1000)} s time budget ` +
+        `ran out before any audit was read (listing ${all.length} devices used most of it), so there is no ` +
+        "offset to continue from. Try again, with a larger DATTO_SITE_HARDWARE_BUDGET_MS if the client allows " +
+        "longer tool calls."
+    );
   }
 
   let nextOffset = stoppedAt;

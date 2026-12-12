@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   AuditPacer,
   sharedAuditPacer,
@@ -154,7 +154,8 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
 
   it("records a 429 from an audit that answers after the deadline", async () => {
     const pacer = new AuditPacer();
-    const r = await siteHardware(
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const call = siteHardware(
       "s",
       {
         listDevices: async () => devices(2),
@@ -164,7 +165,9 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
       },
       { gapMs: 0, budgetMs: 50 }
     );
-    expect(r.returned).toBe(0);
+    // Nothing was read before the deadline: no progress, so it fails instead of returning 0 rows.
+    await expect(call).rejects.toThrow(/made no progress/);
+    log.mockRestore();
     expect(pacer.backoffSeconds(Date.now())).toBe(0); // not yet answered
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(pacer.backoffSeconds(Date.now())).toBeGreaterThan(0);
@@ -383,10 +386,11 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
     expect(r.rateLimited?.retryAfterSeconds).toBeGreaterThan(0);
   });
 
-  it("sends no audit when authentication runs past the deadline", async () => {
+  it("fails instead of returning 0 rows at the same offset when no audit fits in the budget", async () => {
     let t = 0;
     let sent = 0;
-    const r = await siteHardware(
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const call = siteHardware(
       "s",
       {
         listDevices: async () => devices(2),
@@ -405,10 +409,34 @@ describe("siteHardware ordering, shared pacing and deadline", () => {
       },
       { gapMs: 0, budgetMs: 2_000 }
     );
+    await expect(call).rejects.toThrow(/made no progress.*DATTO_SITE_HARDWARE_BUDGET_MS/);
     expect(sent).toBe(0);
-    expect(r.returned).toBe(0);
-    expect(r.nextOffset).toBe(0);
-    expect(r.notes?.join(" ")).toMatch(/time limit/);
+    // Logged, so the host's logs show it happened.
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/datto_site_hardware made no progress: site s, offset 0, 2 devices listed/));
+    log.mockRestore();
+  });
+
+  it("still returns the rows read and nextOffset when the budget runs out after some progress", async () => {
+    let t = 0;
+    const r = await siteHardware(
+      "s",
+      {
+        listDevices: async () => devices(3),
+        audit: async (u, beforeSend) => {
+          await beforeSend();
+          t += 1_500; // each audit is slow
+          return audit(u);
+        },
+        now: () => t,
+        sleep: async (ms: number) => {
+          t += ms;
+        },
+        pacer: new AuditPacer(),
+      },
+      { gapMs: 0, budgetMs: 2_000 }
+    );
+    expect(r.returned).toBeGreaterThan(0);
+    expect(r.nextOffset).toBe(r.returned);
   });
 
   it("sends no listing page when a backoff starts while it is authenticating", async () => {
@@ -615,6 +643,8 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
     resetRateLimitState();
     const pacer = new AuditPacer();
     let auditStarted = false;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // No audit answers in time: the call fails as "no progress" (see that test).
     await siteHardware(
       "s",
       {
@@ -626,7 +656,8 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
         pacer,
       },
       { gapMs: 0, budgetMs: 50 }
-    );
+    ).catch((e) => expect(String(e)).toMatch(/made no progress/));
+    log.mockRestore();
     // The audit was sent, so the late presumed 403 below really is observed (and ignored).
     expect(auditStarted).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -706,6 +737,8 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
   it("keeps a timed-out scan closed to an abandoned audit, even if the clock moves backwards", async () => {
     let t = 0;
     let permit: ((stage?: "auth") => Promise<void>) | undefined;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // No audit answers in time: the call fails as "no progress" (see that test).
     await siteHardware(
       "s",
       {
@@ -720,7 +753,8 @@ describe("siteHardware request spacing, presumed blocks, device classes and list
         sleep: async () => {},
       },
       { gapMs: 0, budgetMs: 50 }
-    );
+    ).catch((e) => expect(String(e)).toMatch(/made no progress/));
+    log.mockRestore();
     expect(permit).toBeDefined();
     t = -10_000; // the clock jumps back, so the budget would look unspent again
     // A late 401 retry of the abandoned audit asks for an auth permit: refused.
