@@ -1,12 +1,12 @@
 /**
  * Datto RMM blocks the source IP (403, about 5 minutes) when requests
  * continue after a 429, so a 429 must never be retried. These tests drive
- * real tools/call round-trips through the Worker entrypoint with only the
+ * real tools/call round-trips through the in-process test harness with only the
  * Datto RMM host stubbed, and check that a 429 makes exactly one request and
  * the tool error says "HTTP 429" and "Try again in N s.".
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 import {
   describeError,
   ipBlockSuspected,
@@ -36,8 +36,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),

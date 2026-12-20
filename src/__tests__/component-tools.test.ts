@@ -14,11 +14,11 @@
  * `variables` — there is no `level` or `category` field.
  *
  * Follows the same technique as job-tools.test.ts: drive a real
- * tools/call round-trip through the actual Worker `fetch` entrypoint with
+ * tools/call round-trip through the in-process test harness with
  * only the network boundary (the Datto RMM host) stubbed.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const ENV = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -30,8 +30,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: {
         Accept: "application/json, text/event-stream",
@@ -158,8 +158,8 @@ function stubTwoPageCatalogue() {
 
 describe("datto_list_components", () => {
   it("is listed in tools/list with a description that explains the 500-vs-403 diagnosis", async () => {
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: {
           Accept: "application/json, text/event-stream",

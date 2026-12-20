@@ -6,12 +6,12 @@
  *   3. datto_get_alert results carry the normalized `_card` payload the
  *      iframe renders from
  *
- * Wire-level checks drive the Cloudflare Worker fetch handler (the same
+ * Wire-level checks drive the in-process test harness (the same
  * Server + transport as production); buildAlertCard is unit-tested directly.
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker, { type Env } from "../src/worker.js";
+import harness, { type Env } from "../src/__tests__/mcp-harness.js";
 import {
   applyBrandInjection,
   buildAlertCard,
@@ -39,8 +39,8 @@ const MCP_HEADERS = {
 };
 
 async function mcp(body: unknown, env: Env = {}): Promise<Response> {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: MCP_HEADERS,
       body: JSON.stringify(body),

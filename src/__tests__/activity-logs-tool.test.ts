@@ -1,11 +1,11 @@
 /**
  * datto_list_activity_logs: `GET /v2/activity-logs` with the documented
  * filters, a client-side user/hostname match, and a cursor that resumes
- * part-way through a page. Driven through the Worker entrypoint with only
+ * part-way through a page. Driven through the in-process test harness with only
  * the Datto RMM host stubbed. All names and ids are made up.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const ENV = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -19,8 +19,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
@@ -269,8 +269,8 @@ describe("datto_list_activity_logs", () => {
   });
 
   it("is listed as read-only with no required arguments", async () => {
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),

@@ -8,11 +8,11 @@
  * instead - the one field that reaches the console's activity list.
  *
  * Same technique as quickjob-payload-shape.test.ts: a real tools/call
- * round-trip through the Worker `fetch` entrypoint with only the Datto host
+ * round-trip through the in-process test harness with only the Datto host
  * stubbed, so this asserts the body actually sent.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 
 const ENV_GATEWAY = { AUTH_MODE: "gateway" };
 const ENV_ENV_CREDS = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -63,8 +63,8 @@ async function runQuickJob(
   headers: Record<string, string>,
   jobName = "Restart Service"
 ) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: {
         Accept: "application/json, text/event-stream",

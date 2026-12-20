@@ -5,11 +5,11 @@
  * token, is reused per credential set too.
  *
  * Same technique as quickjob-payload-shape.test.ts: real tools/call
- * round-trips through the Worker entrypoint, with only the Datto RMM host
+ * round-trips through the in-process test harness, with only the Datto RMM host
  * stubbed, counting the requests that reach it.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 import {
   COMPONENT_CATALOGUE_TTL_MS,
   MAX_CACHED_CATALOGUES,
@@ -33,8 +33,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>, env: Record<string, string> = ENV_A) {
-  const res = await worker.fetch(
-    new Request("http://worker.local/mcp", {
+  const res = await harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: {
         Accept: "application/json, text/event-stream",

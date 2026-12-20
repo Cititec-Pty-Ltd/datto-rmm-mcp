@@ -19,8 +19,6 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 >    Any GitHub account works — you do **not** need to be a member of the
 >    `wyre-technology` org to read its public packages.
 > 2. Add it as a build variable when prompted by the deploy flow:
->    - **Cloudflare Workers** → set a build variable named **`NODE_AUTH_TOKEN`** to your PAT
->      (Workers → Settings → Build → Variables and Secrets).
 >    - **DigitalOcean App Platform** → set an encrypted env var named **`GITHUB_TOKEN`**
 >      with scope **Build Time** to your PAT (the `.do/deploy.template.yaml` already declares it).
 >      Also set a runtime secret **`CONDUIT_S2S_SECRET`** (`openssl rand -hex 32`).
@@ -28,14 +26,12 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 
 [![Deploy to DO](https://www.deploytodo.com/do-btn-blue.svg)](https://cloud.digitalocean.com/apps/new?repo=https://github.com/WYRE-AI/datto-rmm-mcp/tree/main)
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/WYRE-AI/datto-rmm-mcp)
-
 > [!NOTE]
 > The DigitalOcean target builds the full Docker image and runs the complete MCP
-> server over HTTP — this is the recommended path for operators. This repo has no
-> Cloudflare Workers entrypoint (`src/worker.ts`), so the Workers button is not a
-> supported target yet; prefer DigitalOcean or the prebuilt container image
-> (`ghcr.io/wyre-ai/datto-rmm-mcp`).
+> server over HTTP — this is the recommended path for operators, along with the
+> prebuilt container image (`ghcr.io/wyre-ai/datto-rmm-mcp`). This fork has no
+> Cloudflare Workers entry point: it was removed because it had no
+> service-to-service authentication (see [CITITEC-FORK.md](CITITEC-FORK.md)).
 
 ## Features
 
@@ -102,6 +98,7 @@ Copy [`.env.example`](.env.example). Stdio and `AUTH_MODE=env` read vendor crede
 | `DATTO_API_SECRET` | For stdio and `AUTH_MODE=env` | Datto RMM API secret |
 | `DATTO_PLATFORM` | No | API platform: `pinotage`, `merlot`, `concord` (default), `vidal`, `zinfandel`, or `syrah` |
 | `DATTO_HIDDEN_UDFS` | No | User-defined fields to hide in `datto_get_device` and `datto_list_devices` results, comma separated (example: `3,4,28`). Each listed UDF that has a value shows as `[hidden]`, so licence keys or passwords kept in UDFs are not handed to callers. `datto_set_device_udf` refuses to write a listed UDF, and refuses all UDF writes while this is unset (set `none` if no UDF holds a secret) |
+| `DATTO_QUICKJOB_ALLOWED_COMPONENTS` | No | Component UIDs that `datto_run_quickjob` may run, comma separated (example: `0a1b2c3d-1111-4222-8333-444455556666,0a1b2c3d-9999-4888-8777-666655554444`). When set, a quick job for any other component is refused before anything is sent to Datto RMM; the error names this variable but does not list the allowed UIDs. Unset or empty: no allow-list, any component in the account catalogue can run. Once it has a value the list applies even if no item is a valid UID, so a mistyped list refuses every quick job rather than allowing all. Applies to the whole server (in gateway mode, to every caller). Restart the server after changing it |
 | `DATTO_SITE_HARDWARE_BUDGET_MS` | No | Time budget in milliseconds for one `datto_site_hardware` call (default `20000`, allowed `1000`-`300000`). If it runs out after the site's device list has been read, the call returns the devices audited so far and a `nextOffset` to continue from. If it runs out while the device list is still being read, or before a single audit has been read, the call returns an error with no `nextOffset` (nothing was audited and there is nothing to continue from; the second case is also logged to stderr); raise the budget if your MCP client or gateway allows longer tool calls. Lower it only if the client times out the tool call first, knowing that a lower budget makes a listing timeout more likely on large sites. A value that is not a whole number is ignored and one out of range is clamped, with a warning on stderr |
 | `DATTO_SITE_HARDWARE_PAGE_SIZE` | No | Most devices one `datto_site_hardware` call reads (default `100`, allowed `1`-`250`, the Datto RMM API page limit). The tool's `max` argument is capped at this, and its default (50) is lowered to it. Invalid values are handled as for the budget |
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http` |
@@ -155,7 +152,7 @@ Write tools are sent to Datto exactly once: a 429, an IP block, a 5xx or a 401 i
 | `datto_list_sites` | List all sites | Yes |
 | `datto_get_site` | Get site details | Yes |
 | `datto_list_components` | List components (find a componentUid and its expected `variables` for datto_run_quickjob), optionally by name substring | Yes |
-| `datto_run_quickjob` | Run an existing component on a device as a quick job (write). Only components in the account catalogue, only the variables they declare; optional `siteUid` must match the device. Returns a job UID for the job tools below | No |
+| `datto_run_quickjob` | Run an existing component on a device as a quick job (write). Only components in the account catalogue, only the variables they declare; optional `siteUid` must match the device; limited to `DATTO_QUICKJOB_ALLOWED_COMPONENTS` when that is set. Sent once: if the request times out (30 s) the outcome is unknown, so check the device's jobs before running it again. Returns a job UID for the job tools below | No |
 | `datto_set_device_udf` | Set or clear device UDFs (write). UDFs in `DATTO_HIDDEN_UDFS` are refused and values are never echoed; refuses all UDF writes when `DATTO_HIDDEN_UDFS` is unset (use `none`) | No |
 | `datto_move_device` | Move a device to another site (write). Checks the device and site first | No |
 | `datto_get_job` | Get status/details for a quick job by UID | Yes |

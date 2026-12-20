@@ -10,11 +10,11 @@
  *   back as error_type rate_limited with retry_after_seconds.
  *
  * Same technique as quickjob-payload-shape.test.ts: real tools/call
- * round-trips through the Worker entrypoint, only the Datto host stubbed.
+ * round-trips through the in-process test harness, only the Datto host stubbed.
  * All UIDs and values are made up.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 import {
   validateQuickJobVariables,
   validateUdfUpdate,
@@ -49,8 +49,8 @@ interface ToolResult {
 }
 
 async function rpc(method: string, params: unknown): Promise<Record<string, unknown>> {
-  const res = await worker.fetch(
-    new Request("http://worker.local/mcp", {
+  const res = await harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: {
         Accept: "application/json, text/event-stream",

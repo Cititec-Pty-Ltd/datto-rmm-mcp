@@ -1,13 +1,11 @@
 /**
- * Tests for the Cloudflare Workers entrypoint.
- *
- * Drives the exported `fetch` handler directly with Web Standard Request objects
- * (available natively in Node 18+), exercising the same WebStandardStreamableHTTP
- * transport the Worker uses in production.
+ * Basic MCP round trips against the server factory: initialize, tools/list
+ * without credentials, and a tool call without credentials. Driven through
+ * the in-process test harness.
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker, { type Env } from "../worker.js";
+import harness, { type Env } from "./mcp-harness.js";
 
 const MCP_HEADERS = {
   Accept: "application/json, text/event-stream",
@@ -15,8 +13,8 @@ const MCP_HEADERS = {
 };
 
 async function mcp(body: unknown, env: Env = {}): Promise<Response> {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: MCP_HEADERS,
       body: JSON.stringify(body),
@@ -25,32 +23,9 @@ async function mcp(body: unknown, env: Env = {}): Promise<Response> {
   );
 }
 
-describe("Cloudflare Worker entrypoint", () => {
+describe("MCP server basics", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
-  });
-
-  it("serves a shallow health probe", async () => {
-    const res = await worker.fetch(
-      new Request("http://worker.local/health"),
-      {}
-    );
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: "ok" });
-  });
-
-  it("answers CORS preflight", async () => {
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", { method: "OPTIONS" }),
-      {}
-    );
-    expect(res.status).toBe(204);
-    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
-  });
-
-  it("404s unknown paths", async () => {
-    const res = await worker.fetch(new Request("http://worker.local/nope"), {});
-    expect(res.status).toBe(404);
   });
 
   it("handles MCP initialize", async () => {
@@ -134,18 +109,5 @@ describe("Cloudflare Worker entrypoint", () => {
     };
     expect(body.result?.isError).toBe(true);
     expect(body.result?.content?.[0]?.text).toMatch(/credentials/i);
-  });
-
-  it("rejects /mcp in gateway mode without credential headers", async () => {
-    const res = await mcp(
-      {
-        jsonrpc: "2.0",
-        id: 4,
-        method: "tools/call",
-        params: { name: "datto_get_device", arguments: { deviceUid: "x" } },
-      },
-      { AUTH_MODE: "gateway" }
-    );
-    expect(res.status).toBe(401);
   });
 });
