@@ -10,11 +10,11 @@
  * datto_run_quickjob returns to check status and retrieve output.
  *
  * Follows the same technique as s2s-guard-ordering.test.ts: drive a real
- * tools/call round-trip through the actual Worker `fetch` entrypoint with
+ * tools/call round-trip through the in-process test harness with
  * only the network boundary (the Datto RMM host) stubbed.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const ENV = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -26,8 +26,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: {
         Accept: "application/json, text/event-stream",
@@ -187,8 +187,8 @@ describe("job read tools", () => {
   });
 
   it("lists all five job tools in tools/list", async () => {
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: {
           Accept: "application/json, text/event-stream",
@@ -744,8 +744,8 @@ describe("datto_list_device_jobs", () => {
   });
 
   it("is annotated read-only in tools/list", async () => {
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: {
           Accept: "application/json, text/event-stream",

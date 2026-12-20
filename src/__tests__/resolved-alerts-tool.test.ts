@@ -1,10 +1,10 @@
 /**
  * datto_list_alerts with status "resolved" (alert history) and a deviceUid scope: the documented
  * v2 /alerts/resolved endpoints for the account, a site and a device, the max cap and input checks.
- * Driven through the Worker entrypoint with only the Datto RMM host stubbed. All ids are made up.
+ * Driven through the in-process test harness with only the Datto RMM host stubbed. All ids are made up.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const API = `${DATTO_HOST}/api`;
@@ -16,8 +16,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
@@ -107,8 +107,8 @@ describe("datto_list_alerts: resolved history and device scope", () => {
 
   it("the tool advertises status and deviceUid", async () => {
     stub(0);
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),

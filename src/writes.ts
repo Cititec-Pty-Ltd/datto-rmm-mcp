@@ -12,6 +12,9 @@
  *   - 401: never retried; the cached token is dropped so the NEXT call gets a
  *     fresh one, but this write is reported as failed, not re-sent.
  *   - 5xx and anything else: reported as failed, never re-sent.
+ *   - No complete answer within the request timeout (request-timeout.ts):
+ *     never re-sent, and reported as OUTCOME UNKNOWN, because Datto may have
+ *     received the request and acted on it (DattoWriteOutcomeUnknownError).
  *
  * WHY THE CHECKS
  * On a gateway that gates writes behind human approval, the approver sees the
@@ -19,7 +22,8 @@
  * arguments mean exactly one thing: a quick job names an existing component
  * from the account's catalogue (no free-form script), every variable is one
  * the component declares, and a UDF listed in DATTO_HIDDEN_UDFS can never be
- * written or echoed back.
+ * written or echoed back. Where DATTO_QUICKJOB_ALLOWED_COMPONENTS is set, a
+ * quick job can also only name a component on that list.
  */
 
 import type { DattoCredentials } from "./mcp-server.js";
@@ -30,6 +34,7 @@ import {
   RATE_LIMIT_WAIT_SECONDS,
   retryAfterSeconds,
 } from "./rate-limit.js";
+import { DATTO_REQUEST_TIMEOUT_MS, reportTimeout, requestTimeoutSignal } from "./request-timeout.js";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -59,6 +64,24 @@ export class DattoIpBlockedError extends Error {
   }
 }
 
+/**
+ * A write that got no complete answer within the request timeout. Whether
+ * Datto carried it out is not known, so it must be checked in Datto RMM
+ * before anyone sends it again. Never retried here.
+ */
+export class DattoWriteOutcomeUnknownError extends Error {
+  constructor(method: string, path: string) {
+    const check = /\/quickjob$/.test(path)
+      ? "Check the job in Datto RMM (the device's jobs, or datto_list_device_jobs) before retrying: running it again could start the same job twice."
+      : "Check the result in Datto RMM before retrying.";
+    super(
+      `Datto RMM ${method} ${path} timed out after ${DATTO_REQUEST_TIMEOUT_MS / 1000} s. Outcome unknown: ` +
+        `Datto may have received the request and acted on it. Not retried. ${check}`
+    );
+    this.name = "DattoWriteOutcomeUnknownError";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // One-shot write
 // ---------------------------------------------------------------------------
@@ -68,7 +91,10 @@ const MAX_ERROR_BODY = 300;
 
 /**
  * Sends one write request to the Datto RMM API and returns the parsed JSON
- * body ({} when empty). Never retries (see the header comment).
+ * body ({} when empty). Never retries (see the header comment). A timeout of
+ * the token request means nothing was written (DattoRequestTimeoutError); a
+ * timeout of the write itself, or of reading its answer, means the outcome is
+ * unknown (DattoWriteOutcomeUnknownError).
  *
  * @param creds - Datto credentials for this request.
  * @param method - HTTP method.
@@ -83,24 +109,29 @@ export async function dattoApiWrite(
 ): Promise<unknown> {
   const url = `${PLATFORM_URLS[creds.platform]}/api${path}`;
   const token = await getAccessToken(creds);
-  const response = await fetch(url, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+  // The timeout covers the request and the reading of its body.
+  const { response, text } = await reportTimeout(
+    async () => {
+      const response = await fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: requestTimeoutSignal(),
+      });
+      return { response, text: await response.text() };
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+    () => new DattoWriteOutcomeUnknownError(method, path)
+  );
 
   if (response.status === 429) {
-    await response.text();
     throw new DattoRateLimitedError(
       path,
       retryAfterSeconds(response.headers.get("retry-after")) ?? RATE_LIMIT_WAIT_SECONDS
     );
   }
-
-  const text = await response.text();
 
   if (response.status === 403 && /rate|blocked/i.test(text)) {
     throw new DattoIpBlockedError(path);
@@ -173,6 +204,48 @@ export function requireJobName(value: unknown): string {
     throw new WriteValidationError("jobName must not contain control characters or line breaks.");
   }
   return name;
+}
+
+/** Name of the optional quick-job component allow-list. */
+export const QUICKJOB_ALLOWED_COMPONENTS_ENV = "DATTO_QUICKJOB_ALLOWED_COMPONENTS";
+
+/**
+ * The component UIDs quick jobs are limited to, from
+ * DATTO_QUICKJOB_ALLOWED_COMPONENTS (comma separated; spaces and semicolons
+ * also separate), lower-cased. Returns undefined when the variable is unset
+ * or blank: then there is no allow-list and any catalogue component may run.
+ *
+ * Once the variable has a value the list applies, even if no item in it is a
+ * usable UID (for example `none`): an item that is not UID-shaped can never
+ * match a component, so a mistyped list refuses jobs instead of allowing all.
+ */
+export function quickJobAllowedComponents(
+  env: Record<string, string | undefined> = process.env
+): Set<string> | undefined {
+  const raw = env[QUICKJOB_ALLOWED_COMPONENTS_ENV];
+  if (raw === undefined || !raw.trim()) return undefined;
+  const allowed = new Set<string>();
+  for (const item of raw.split(/[\s,;]+/)) {
+    if (UID_RE.test(item)) allowed.add(item.toLowerCase());
+  }
+  return allowed;
+}
+
+/**
+ * Throws unless the component may run as a quick job on this server. With no
+ * allow-list configured every component passes. Runs before anything is sent
+ * to Datto. The error names the setting but never lists the allowed UIDs.
+ */
+export function requireAllowedQuickJobComponent(
+  componentUid: string,
+  env: Record<string, string | undefined> = process.env
+): void {
+  const allowed = quickJobAllowedComponents(env);
+  if (allowed === undefined || allowed.has(componentUid.toLowerCase())) return;
+  throw new WriteValidationError(
+    `Component ${componentUid} is not on this server's quick-job allow-list (${QUICKJOB_ALLOWED_COMPONENTS_ENV}). ` +
+      "Nothing was run and no request was sent. An administrator of this server can add the component to the list."
+  );
 }
 
 /** One variable a component declares, read defensively from the raw API shape. */

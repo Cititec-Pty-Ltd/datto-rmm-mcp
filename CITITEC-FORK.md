@@ -74,6 +74,15 @@ Tuesday morning (Australian time), and can also be started from the Actions tab
 
 After merging a sync PR, the release still needs the MCP host step below.
 
+## Removed in this fork
+
+- **Cloudflare Workers entry point** (`src/worker.ts`, `wrangler.json` and its test). Cititec does
+  not deploy it, and it served `/mcp` without the service-to-service check (`X-Gateway-S2S`) that
+  the Node HTTP transport in `src/index.ts` enforces. The tests that drove the server through it
+  now use a test-only harness, `src/__tests__/mcp-harness.ts`. When a Wyre sync brings changes to
+  the removed files, keep them deleted; a new upstream test that imports `../worker.js` needs its
+  import changed to `./mcp-harness.js`.
+
 ## After a release
 
 Adding, renaming or removing a tool also needs a change on Cititec's MCP host, or the new tool

@@ -2,6 +2,22 @@
 
 ### Security
 
+- **Optional allow-list for quick-job components.** `datto_run_quickjob` could
+  run any component in the account catalogue. When
+  `DATTO_QUICKJOB_ALLOWED_COMPONENTS` (comma-separated component UIDs) is set,
+  a component that is not listed is refused before any request is sent. Unset,
+  nothing changes.
+
+- **Request timeouts on the direct Datto RMM calls.** The token request, the
+  direct reads (`dattoApiGet`) and the writes (`dattoApiWrite`) had no
+  timeout; each now gives up after 30 s. A timed-out request is never sent
+  again. A timed-out write is reported as "outcome unknown": check the job (or
+  the change) in Datto RMM before retrying.
+
+- **Cloudflare Workers entry point removed (Cititec fork).** `src/worker.ts`
+  and `wrangler.json` are gone: the fork does not deploy it and it had no
+  service-to-service authentication. See CITITEC-FORK.md.
+
 - **`datto_find_device` now hides the secret UDFs.** It returned every UDF as
   stored, including the ones named in `DATTO_HIDDEN_UDFS` (licence keys,
   passwords) that `datto_list_devices` and `datto_get_device` replace with

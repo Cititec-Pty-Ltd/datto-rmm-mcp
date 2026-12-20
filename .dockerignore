@@ -29,5 +29,4 @@ vitest.config.ts
 .eslintrc.*
 .prettierrc.*
 docker-compose.yml
-wrangler.json
 .do

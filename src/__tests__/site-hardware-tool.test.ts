@@ -1,10 +1,10 @@
 /**
- * datto_site_hardware through the real tools/call path (Worker entrypoint), with only the
+ * datto_site_hardware through the real tools/call path (in-process test harness), with only the
  * Datto RMM host stubbed: a rate limit partway through must come back as a rate-limit error
  * that keeps the rows already read, inside the untrusted-data boundary.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 import { sharedAuditPacer } from "../site-hardware.js";
 import { noteRateLimited, resetRateLimitState } from "../rate-limit.js";
 
@@ -61,8 +61,8 @@ function stubDatto() {
 describe("datto_site_hardware tool", () => {
   it("returns a wrapped rate-limit error with the rows read so far", async () => {
     const seen = stubDatto();
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -126,8 +126,8 @@ function stubSite(n: number) {
 }
 
 async function rpc(method: string, params: Record<string, unknown>) {
-  const res = await worker.fetch(
-    new Request("http://worker.local/mcp", {
+  const res = await harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -378,8 +378,8 @@ describe("datto_site_hardware and an IP-block 403 from an SDK audit", () => {
   }
 
   async function run() {
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
         body: JSON.stringify({

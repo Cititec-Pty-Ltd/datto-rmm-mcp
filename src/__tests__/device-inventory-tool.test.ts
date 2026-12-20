@@ -2,11 +2,11 @@
  * datto_list_device_software, datto_list_device_filters and
  * datto_list_devices with filterId: the documented v2 endpoints, paging by
  * nextPageUrl, client-side name matching and input checks. Driven through the
- * Worker entrypoint with only the Datto RMM host stubbed. All names and ids
+ * in-process test harness with only the Datto RMM host stubbed. All names and ids
  * are made up.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const API = `${DATTO_HOST}/api`;
@@ -19,8 +19,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
@@ -234,8 +234,8 @@ describe("datto_list_devices with filterId", () => {
 
 describe("tools/list", () => {
   it("lists the new tools as read-only", async () => {
-    const res = await worker.fetch(
-      new Request("http://worker.local/mcp", {
+    const res = await harness.fetch(
+      new Request("http://harness.local/mcp", {
         method: "POST",
         headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),

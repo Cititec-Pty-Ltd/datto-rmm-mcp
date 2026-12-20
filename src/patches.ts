@@ -35,6 +35,7 @@ import {
   retryAfterSeconds,
 } from "./rate-limit.js";
 import { credentialCacheKey } from "./component-catalogue.js";
+import { DattoRequestTimeoutError, reportTimeout, requestTimeoutSignal } from "./request-timeout.js";
 
 export const PLATFORM_URLS: Record<Platform, string> = {
   pinotage: "https://pinotage-api.centrastage.net",
@@ -97,7 +98,19 @@ function tokenCacheKey(creds: DattoCredentials): string {
   return credentialCacheKey(creds, PLATFORM_URLS[creds.platform]);
 }
 
-export async function getAccessToken(creds: DattoCredentials): Promise<string> {
+/**
+ * This credential set's access token, from the cache or a token request. A
+ * token request that gets no complete answer within the request timeout
+ * fails with DattoRequestTimeoutError; it is not retried.
+ */
+export function getAccessToken(creds: DattoCredentials): Promise<string> {
+  return reportTimeout(
+    () => acquireAccessToken(creds),
+    () => new DattoRequestTimeoutError("POST", "/auth/oauth/token")
+  );
+}
+
+async function acquireAccessToken(creds: DattoCredentials): Promise<string> {
   const apiUrl = PLATFORM_URLS[creds.platform];
   const cacheKey = tokenCacheKey(creds);
 
@@ -118,6 +131,8 @@ export async function getAccessToken(creds: DattoCredentials): Promise<string> {
       username: creds.apiKey,
       password: creds.apiSecretKey,
     }).toString(),
+    // Also covers reading the body below.
+    signal: requestTimeoutSignal(),
   });
 
   await throwIfRateLimited(response, "/auth/oauth/token");
@@ -179,31 +194,48 @@ export interface PatchesResponse {
  * cancelled (its deadline passed, or a backoff started) while a request was in
  * flight does not go on to request a new token.
  *
- * A request already sent is never cancelled: its answer is still read, so a late
- * 429 is still reported to whoever observes the call.
+ * A request already sent is never cancelled by the caller: its answer is still
+ * read, so a late 429 is still reported to whoever observes the call. It ends
+ * early only at the request timeout (request-timeout.ts), which applies to each
+ * request separately and fails the call with DattoRequestTimeoutError; a
+ * timed-out request is not sent again.
  */
 export async function dattoApiGet<T>(
   creds: DattoCredentials,
   pathOrUrl: string,
   beforeSend?: (stage?: "auth") => void | Promise<void>
 ): Promise<T> {
+  const url = resolveApiUrl(creds, pathOrUrl);
+  return reportTimeout(
+    () => sendGet<T>(creds, url, beforeSend),
+    () => new DattoRequestTimeoutError("GET", new URL(url).pathname)
+  );
+}
+
+/** The full URL for an API path, or a paging URL checked to be on this platform's API. */
+function resolveApiUrl(creds: DattoCredentials, pathOrUrl: string): string {
   const apiUrl = PLATFORM_URLS[creds.platform];
-  let url: string;
   if (/^https?:\/\//i.test(pathOrUrl)) {
     if (!pathOrUrl.startsWith(`${apiUrl}/api/`)) {
       throw new Error("Refusing to follow a Datto RMM paging URL outside the configured platform API");
     }
-    url = pathOrUrl;
-  } else {
-    url = `${apiUrl}/api${pathOrUrl}`;
+    return pathOrUrl;
   }
+  return `${apiUrl}/api${pathOrUrl}`;
+}
 
+async function sendGet<T>(
+  creds: DattoCredentials,
+  url: string,
+  beforeSend?: (stage?: "auth") => void | Promise<void>
+): Promise<T> {
   await beforeSend?.("auth");
   const token = await getAccessToken(creds);
 
   await beforeSend?.();
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
+    signal: requestTimeoutSignal(),
   });
 
   await throwIfRateLimited(response, new URL(url).pathname);
@@ -218,6 +250,7 @@ export async function dattoApiGet<T>(
     await beforeSend?.();
     const retryResponse = await fetch(url, {
       headers: { Authorization: `Bearer ${retryToken}` },
+      signal: requestTimeoutSignal(),
     });
     await throwIfRateLimited(retryResponse, new URL(url).pathname);
     if (!retryResponse.ok) {

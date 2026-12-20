@@ -2,12 +2,11 @@
  * Shared MCP server factory for Datto RMM.
  *
  * This module is **side-effect free** (importing it never starts a transport),
- * so it can be reused by every entrypoint:
- * - `index.ts` — stdio + Node HTTP transport
- * - `worker.ts` — Cloudflare Workers (Web Standard) transport
+ * so it can be reused by the entrypoint (`index.ts`: stdio + Node HTTP
+ * transport) and driven directly by the tests.
  *
  * All tools are exposed upfront for universal MCP client compatibility. A fresh
- * server is created per request (for credential isolation in HTTP/Workers mode).
+ * server is created per request (for credential isolation in HTTP mode).
  */
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -73,6 +72,7 @@ import {
   onlyKeys,
   requireJobName,
   requireUid,
+  requireAllowedQuickJobComponent,
   validateQuickJobVariables,
   validateUdfUpdate,
 } from "./writes.js";
@@ -826,7 +826,7 @@ export function createMcpServer(
         {
           name: "datto_run_quickjob",
           description:
-            "WRITE: run an existing Datto RMM component on one device as a quick job. componentUid must be a component in the account catalogue (find it with datto_list_components); there is no way to send a free-form script. variables may only use names the component declares, as strings (booleans \"true\"/\"false\"). Datto runs quick jobs per device, so pass the device; pass siteUid too to have the job refused if the device is not in that site. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to follow the job, since this call itself is fire-and-forget.",
+            "WRITE: run an existing Datto RMM component on one device as a quick job. componentUid must be a component in the account catalogue (find it with datto_list_components); there is no way to send a free-form script. variables may only use names the component declares, as strings (booleans \"true\"/\"false\"). Datto runs quick jobs per device, so pass the device; pass siteUid too to have the job refused if the device is not in that site. This server may limit quick jobs to an allow-list of components; a component not on it is refused. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds. If the request times out the outcome is unknown: check the device's jobs (datto_list_device_jobs) before running it again. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to follow the job, since this call itself is fire-and-forget.",
           annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
           inputSchema: {
             type: "object",
@@ -1238,7 +1238,7 @@ export function createMcpServer(
 
   // MCP Apps (SEP-1865): the ui:// alert card is static HTML embedded at
   // build time (src/generated/alert-card-html.ts), so it serves identically
-  // from stdio, Node HTTP, and the fs-less Cloudflare Workers runtime.
+  // from stdio and Node HTTP alike.
   server.setRequestHandler(ListResourcesRequestSchema, async () => {
     return {
       resources: [
@@ -1592,6 +1592,10 @@ export function createMcpServer(
           const jobName = requireJobName(input.jobName);
           const siteUid =
             input.siteUid === undefined ? undefined : requireUid(input.siteUid, "siteUid");
+
+          // Optional allow-list (DATTO_QUICKJOB_ALLOWED_COMPONENTS), checked
+          // before any request goes to Datto. Unset: every component passes.
+          requireAllowedQuickJobComponent(componentUid);
 
           // Only a component from the account catalogue can run: no free-form
           // script, and every variable must be one it declares.

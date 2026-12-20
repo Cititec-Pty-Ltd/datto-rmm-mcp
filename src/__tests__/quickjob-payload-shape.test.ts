@@ -2,9 +2,9 @@
  * Regression coverage for the datto_run_quickjob payload shape bug.
  *
  * Follows the same technique as s2s-guard-ordering.test.ts: drive a real
- * tools/call round-trip through the actual Worker `fetch` entrypoint (the
+ * tools/call round-trip through the in-process test harness (the
  * same handler production uses) with only the network boundary (the Datto
- * RMM host) stubbed — no mocking of mcp-server.ts/worker.ts. This exercises
+ * RMM host) stubbed — no mocking of mcp-server.ts. This exercises
  * the true request body the SDK forwards to the API, which is the
  * regression that matters: Datto RMM rejects the flat
  * `{jobName, componentUid, variables}` shape with HTTP 400
@@ -13,7 +13,7 @@
  * See the QuickJobRequestBody comment in mcp-server.ts for the full story.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import worker from "../worker.js";
+import harness from "./mcp-harness.js";
 
 const DATTO_HOST = "https://concord-api.centrastage.net";
 const ENV = { DATTO_API_KEY: "test-key", DATTO_API_SECRET: "test-secret" };
@@ -25,8 +25,8 @@ afterEach(() => {
 });
 
 async function call(name: string, args: Record<string, unknown>) {
-  return worker.fetch(
-    new Request("http://worker.local/mcp", {
+  return harness.fetch(
+    new Request("http://harness.local/mcp", {
       method: "POST",
       headers: {
         Accept: "application/json, text/event-stream",
