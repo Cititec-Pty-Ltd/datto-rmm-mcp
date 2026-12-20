@@ -118,7 +118,7 @@ function stubDatto(state: { pages: [Component[], Component[]]; failPage2?: boole
 function quickjob(componentUid: string, env?: Record<string, string>, variables?: Record<string, string>) {
   return call(
     "datto_run_quickjob",
-    { deviceUid: "device-1", jobName: "Test job", componentUid, ...(variables ? { variables } : {}) },
+    { deviceUid: "device-1", siteUid: "site-1", jobName: "Test job", componentUid, ...(variables ? { variables } : {}) },
     env
   );
 }

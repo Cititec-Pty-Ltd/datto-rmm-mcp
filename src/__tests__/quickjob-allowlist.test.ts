@@ -50,7 +50,7 @@ async function runQuickJob(componentUid: string): Promise<ToolResult> {
         method: "tools/call",
         params: {
           name: "datto_run_quickjob",
-          arguments: { deviceUid: "device-1", jobName: "Flush DNS", componentUid },
+          arguments: { deviceUid: "device-1", siteUid: "site-a", jobName: "Flush DNS", componentUid },
         },
       }),
     }),

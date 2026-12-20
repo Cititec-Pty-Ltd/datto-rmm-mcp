@@ -73,6 +73,8 @@ import {
   requireJobName,
   requireUid,
   requireAllowedQuickJobComponent,
+  requireDeviceInSite,
+  requireQuickJobSiteUid,
   validateQuickJobVariables,
   validateUdfUpdate,
 } from "./writes.js";
@@ -826,7 +828,7 @@ export function createMcpServer(
         {
           name: "datto_run_quickjob",
           description:
-            "WRITE: run an existing Datto RMM component on one device as a quick job. componentUid must be a component in the account catalogue (find it with datto_list_components); there is no way to send a free-form script. variables may only use names the component declares, as strings (booleans \"true\"/\"false\"). Datto runs quick jobs per device, so pass the device; pass siteUid too to have the job refused if the device is not in that site. This server may limit quick jobs to an allow-list of components; a component not on it is refused. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds. If the request times out the outcome is unknown: check the device's jobs (datto_list_device_jobs) before running it again. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to follow the job, since this call itself is fire-and-forget.",
+            "WRITE: run an existing Datto RMM component on one device as a quick job. componentUid must be a component in the account catalogue (find it with datto_list_components); there is no way to send a free-form script. variables may only use names the component declares, as strings (booleans \"true\"/\"false\"). Datto runs quick jobs per device, so pass the device and siteUid, the site that device is in (both are in datto_get_device and datto_find_device results). siteUid is required: the device is looked up first and the job is refused, with nothing run, when the device is not in that site or its site cannot be confirmed. This server may limit quick jobs to an allow-list of components; a component not on it is refused. Sent once, never retried; a rate limit returns error_type rate_limited with retry_after_seconds. If the request times out the outcome is unknown: check the device's jobs (datto_list_device_jobs) before running it again. Returns a job UID — pass it to datto_get_job, datto_get_job_components, datto_get_job_results, datto_get_job_stdout, and datto_get_job_stderr to follow the job, since this call itself is fire-and-forget.",
           annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
           inputSchema: {
             type: "object",
@@ -837,7 +839,8 @@ export function createMcpServer(
               },
               siteUid: {
                 type: "string",
-                description: "Optional. The site the device must be in; the job is refused if it is not.",
+                description:
+                  "Required. The UID of the site the device is in. The job is refused if the device is not in this site, or if its site cannot be confirmed.",
               },
               jobName: {
                 type: "string",
@@ -853,7 +856,7 @@ export function createMcpServer(
                 additionalProperties: { type: "string" },
               },
             },
-            required: ["deviceUid", "jobName", "componentUid"],
+            required: ["deviceUid", "siteUid", "jobName", "componentUid"],
             additionalProperties: false,
           },
         },
@@ -1590,8 +1593,9 @@ export function createMcpServer(
           const deviceUid = requireUid(input.deviceUid, "deviceUid");
           const componentUid = requireUid(input.componentUid, "componentUid");
           const jobName = requireJobName(input.jobName);
-          const siteUid =
-            input.siteUid === undefined ? undefined : requireUid(input.siteUid, "siteUid");
+          // Required, and checked with the other arguments before any request
+          // goes to Datto: the arguments then name the site as well as the device.
+          const siteUid = requireQuickJobSiteUid(input.siteUid);
 
           // Optional allow-list (DATTO_QUICKJOB_ALLOWED_COMPONENTS), checked
           // before any request goes to Datto. Unset: every component passes.
@@ -1605,12 +1609,10 @@ export function createMcpServer(
             componentUid,
             input.variables
           );
+          // The device must be in the named site. A lookup that fails throws
+          // here too, so the job never runs without this check.
           const device = await getDeviceForWrite(client, deviceUid);
-          if (siteUid && device.siteUid !== siteUid) {
-            throw new WriteValidationError(
-              `Device ${deviceUid} is not in site ${siteUid}; it is in site ${device.siteUid ?? "unknown"}. Nothing was run.`
-            );
-          }
+          requireDeviceInSite(deviceUid, (device as { siteUid?: unknown }).siteUid, siteUid);
 
           // Public inputSchema keeps `variables` as a friendly key/value map
           // (a nicer calling convention for an LLM) — validateQuickJobVariables

@@ -79,6 +79,7 @@ async function runQuickJob(
           name: "datto_run_quickjob",
           arguments: {
             deviceUid: "device-1",
+            siteUid: "site-1",
             jobName,
             componentUid: "component-1",
           },

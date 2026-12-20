@@ -21,8 +21,9 @@
  * arguments, not what Datto will do with them. These checks make the
  * arguments mean exactly one thing: a quick job names an existing component
  * from the account's catalogue (no free-form script), every variable is one
- * the component declares, and a UDF listed in DATTO_HIDDEN_UDFS can never be
- * written or echoed back. Where DATTO_QUICKJOB_ALLOWED_COMPONENTS is set, a
+ * the component declares, the job names the site its device is in (and is
+ * refused when the device is not in it), and a UDF listed in
+ * DATTO_HIDDEN_UDFS can never be written or echoed back. Where DATTO_QUICKJOB_ALLOWED_COMPONENTS is set, a
  * quick job can also only name a component on that list.
  */
 
@@ -189,6 +190,42 @@ export function requireUid(value: unknown, field: string): string {
     throw new WriteValidationError(`${field} must be a Datto UID (letters, digits and dashes).`);
   }
   return value.trim();
+}
+
+/**
+ * The site a quick job names, or throws. A quick job must say which site its
+ * device is in, so a missing siteUid is refused here, before any request.
+ */
+export function requireQuickJobSiteUid(value: unknown): string {
+  if (value === undefined || value === null || value === "") {
+    throw new WriteValidationError(
+      "siteUid is required: give the UID of the site the device is in (see datto_get_device or datto_find_device). " +
+        "Nothing was run and no request was sent."
+    );
+  }
+  return requireUid(value, "siteUid");
+}
+
+/**
+ * Throws unless the device, as Datto reports it, is in the named site. UIDs
+ * are compared without regard to case. A device whose site Datto does not
+ * report is refused as well: the check could not be done, so nothing runs.
+ *
+ * @param deviceUid - The device the job is for.
+ * @param actualSiteUid - `siteUid` from the device record just read from Datto.
+ * @param siteUid - The site the caller named.
+ */
+export function requireDeviceInSite(deviceUid: string, actualSiteUid: unknown, siteUid: string): void {
+  if (typeof actualSiteUid !== "string" || !actualSiteUid.trim()) {
+    throw new WriteValidationError(
+      `Could not confirm that device ${deviceUid} is in site ${siteUid}: Datto RMM did not report the device's site. Nothing was run.`
+    );
+  }
+  if (actualSiteUid.trim().toLowerCase() !== siteUid.toLowerCase()) {
+    throw new WriteValidationError(
+      `Device ${deviceUid} is not in site ${siteUid}; it is in site ${actualSiteUid.trim()}. Nothing was run.`
+    );
+  }
 }
 
 /** Returns a trimmed job name, or throws. */
