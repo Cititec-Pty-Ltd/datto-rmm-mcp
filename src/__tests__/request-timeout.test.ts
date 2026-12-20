@@ -235,7 +235,12 @@ describe("datto_run_quickjob when the quick-job request times out", () => {
           method: "tools/call",
           params: {
             name: "datto_run_quickjob",
-            arguments: { deviceUid: "device-1", jobName: "Flush DNS", componentUid: "comp-novars" },
+            arguments: {
+              deviceUid: "device-1",
+              siteUid: "site-a",
+              jobName: "Flush DNS",
+              componentUid: "comp-novars",
+            },
           },
         }),
       }),

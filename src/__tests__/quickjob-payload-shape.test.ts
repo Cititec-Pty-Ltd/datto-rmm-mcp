@@ -125,6 +125,7 @@ describe("datto_run_quickjob payload shape", () => {
 
     const res = await call("datto_run_quickjob", {
       deviceUid: "device-456",
+      siteUid: "site-1",
       jobName: "Restart Service",
       componentUid: "component-789",
       variables: { param1: "value1", param2: "value2" },
@@ -164,6 +165,7 @@ describe("datto_run_quickjob payload shape", () => {
 
     await call("datto_run_quickjob", {
       deviceUid: "device-456",
+      siteUid: "site-1",
       jobName: "No Vars Job",
       componentUid: "component-000",
     });

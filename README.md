@@ -152,7 +152,7 @@ Write tools are sent to Datto exactly once: a 429, an IP block, a 5xx or a 401 i
 | `datto_list_sites` | List all sites | Yes |
 | `datto_get_site` | Get site details | Yes |
 | `datto_list_components` | List components (find a componentUid and its expected `variables` for datto_run_quickjob), optionally by name substring | Yes |
-| `datto_run_quickjob` | Run an existing component on a device as a quick job (write). Only components in the account catalogue, only the variables they declare; optional `siteUid` must match the device; limited to `DATTO_QUICKJOB_ALLOWED_COMPONENTS` when that is set. Sent once: if the request times out (30 s) the outcome is unknown, so check the device's jobs before running it again. Returns a job UID for the job tools below | No |
+| `datto_run_quickjob` | Run an existing component on a device as a quick job (write). Only components in the account catalogue, only the variables they declare; `siteUid` is required and must be the site the device is in, or nothing runs; limited to `DATTO_QUICKJOB_ALLOWED_COMPONENTS` when that is set. Sent once: if the request times out (30 s) the outcome is unknown, so check the device's jobs before running it again. Returns a job UID for the job tools below | No |
 | `datto_set_device_udf` | Set or clear device UDFs (write). UDFs in `DATTO_HIDDEN_UDFS` are refused and values are never echoed; refuses all UDF writes when `DATTO_HIDDEN_UDFS` is unset (use `none`) | No |
 | `datto_move_device` | Move a device to another site (write). Checks the device and site first | No |
 | `datto_get_job` | Get status/details for a quick job by UID | Yes |

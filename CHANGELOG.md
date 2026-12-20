@@ -2,6 +2,14 @@
 
 ### Security
 
+- **`datto_run_quickjob` now requires `siteUid`.** The site was optional, so a
+  quick job could be requested by device UID alone. `siteUid` is now a required
+  argument, checked with the other arguments before any request is sent. The
+  device is then looked up and the job is refused, with nothing run, when the
+  device is not in that site or Datto does not report its site. Callers that
+  left `siteUid` out must now pass it (it is in `datto_get_device` and
+  `datto_find_device` results).
+
 - **Optional allow-list for quick-job components.** `datto_run_quickjob` could
   run any component in the account catalogue. When
   `DATTO_QUICKJOB_ALLOWED_COMPONENTS` (comma-separated component UIDs) is set,
