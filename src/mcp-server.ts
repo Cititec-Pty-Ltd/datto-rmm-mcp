@@ -58,6 +58,7 @@ import {
   type ListActivityLogsOptions,
 } from "./activity-logs.js";
 import { rateLimitDetails } from "./rate-limit.js";
+import { withSdkTimeouts } from "./sdk-timeout.js";
 import {
   siteHardware,
   siteHardwareConfig,
@@ -171,19 +172,22 @@ function cacheKeyFor(creds: DattoCredentials): string {
 /**
  * The SDK client for this credential set, reused across tool calls so its
  * OAuth token is fetched once and refreshed near expiry, not on every call.
+ * Every call made through it has the request timeout (see sdk-timeout.ts).
  */
 function createClient(creds: DattoCredentials): DattoRmmClient {
   return cachedClient(
     cacheKeyFor(creds),
     () =>
-      new DattoRmmClient({
-        apiKey: creds.apiKey,
-        apiSecretKey: creds.apiSecretKey,
-        platform: creds.platform,
-        // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
-        // when requests continue after one. Older SDKs retry 3 times by default.
-        rateLimit: { maxRetries: 0 },
-      })
+      withSdkTimeouts(
+        new DattoRmmClient({
+          apiKey: creds.apiKey,
+          apiSecretKey: creds.apiSecretKey,
+          platform: creds.platform,
+          // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
+          // when requests continue after one. Older SDKs retry 3 times by default.
+          rateLimit: { maxRetries: 0 },
+        })
+      )
   );
 }
 
