@@ -7,12 +7,16 @@
  * `AbortSignal.timeout(DATTO_REQUEST_TIMEOUT_MS)`, which also covers reading
  * the response body.
  *
+ * Calls made through the SDK client cannot be given a signal. They get the
+ * same limit from `failAfterTimeout` below, which stops the wait without
+ * cancelling the request (see sdk-timeout.ts).
+ *
  * A timeout is reported, never retried. For a read that is only an error.
  * For a write it means the outcome is unknown: the request may have reached
  * Datto and been acted on (see DattoWriteOutcomeUnknownError in writes.ts).
  */
 
-/** Longest one direct Datto RMM request may take, connection to end of body. */
+/** Longest one Datto RMM request may take, connection to end of body. */
 export const DATTO_REQUEST_TIMEOUT_MS = 30_000;
 
 /** A fresh timeout signal for one request. */
@@ -40,7 +44,11 @@ export async function reportTimeout<T>(send: () => Promise<T>, onTimeout: () => 
   }
 }
 
-/** A direct Datto RMM read that got no (complete) answer in time. Not retried. */
+/**
+ * A Datto RMM read that got no (complete) answer in time. Not retried. For a
+ * call through the SDK client, `method` is "SDK call" and `path` names the SDK
+ * method (see sdk-timeout.ts).
+ */
 export class DattoRequestTimeoutError extends Error {
   constructor(method: string, path: string) {
     super(
@@ -48,4 +56,31 @@ export class DattoRequestTimeoutError extends Error {
     );
     this.name = "DattoRequestTimeoutError";
   }
+}
+
+/**
+ * Settles as `pending` does, unless the request timeout passes first: then it
+ * rejects with `onTimeout()`.
+ *
+ * This is for work that cannot be handed an AbortSignal (the SDK client's
+ * calls). It only stops the caller waiting. The request underneath is NOT
+ * cancelled: it stays open until it answers or the runtime gives up on it,
+ * and its eventual result is discarded.
+ */
+export function failAfterTimeout<T>(pending: PromiseLike<T>, onTimeout: () => Error): Promise<T> {
+  const signal = requestTimeoutSignal();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(onTimeout());
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
 }

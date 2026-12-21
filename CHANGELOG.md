@@ -22,6 +22,15 @@
   again. A timed-out write is reported as "outcome unknown": check the job (or
   the change) in Datto RMM before retrying.
 
+- **Request timeouts on the calls made through the SDK client.** Every other
+  read (devices, sites, alerts, jobs, audits, components) goes through
+  `@wyre-ai/node-datto-rmm`, whose requests have no timeout and cannot be
+  given one. Each such call now fails after the same 30 s and is not sent
+  again. A paginated listing is timed per page, so a long listing whose pages
+  each answer is not cut off. Unlike the direct calls, the request itself is
+  not cancelled: the tool call stops waiting and the answer, if one ever
+  comes, is discarded.
+
 - **Cloudflare Workers entry point removed (Cititec fork).** `src/worker.ts`
   and `wrangler.json` are gone: the fork does not deploy it and it had no
   service-to-service authentication. See CITITEC-FORK.md.
