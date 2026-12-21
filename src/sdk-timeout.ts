@@ -21,6 +21,19 @@
  *   page takes any time. A long listing whose pages each answer in time is
  *   never cut off, however many pages it has.
  *
+ * A TIMEOUT RETIRES THE CLIENT
+ * - The SDK shares one token request between all calls on a client
+ *   (`AuthManager.refreshPromise`). If that request is the one that never
+ *   answers, every later call on the same client waits on it and times out
+ *   too, for as long as the runtime keeps the request open.
+ * - So `withSdkTimeouts` takes an `onTimeout` callback, called each time a
+ *   wait is ended by the timeout (never for an error the SDK itself throws:
+ *   404, 429, 5xx, a failed sign-in). The server uses it to drop the client
+ *   from its cache, so the next tool call builds a new client, which makes its
+ *   own token request. The wrapper cannot see which request hung, so any
+ *   timeout retires the client.
+ * - The call that timed out still fails, with the same error as before.
+ *
  * Nothing is retried here. A timed-out read is an error
  * (DattoRequestTimeoutError). A timed-out write means the outcome is unknown
  * (DattoWriteOutcomeUnknownError), exactly as for the direct writes in
@@ -90,6 +103,18 @@ const SDK_READS: ReadonlySet<string> = new Set([
   "activityLogs.listAll",
 ]);
 
+/** Called when a wait is ended by the timeout. See "A TIMEOUT RETIRES THE CLIENT" above. */
+export type OnSdkTimeout = () => void;
+
+/** Runs `onTimeout`; whatever it does, the caller still gets the timeout error. */
+function notify(onTimeout: OnSdkTimeout | undefined): void {
+  try {
+    onTimeout?.();
+  } catch {
+    // The timeout error is what the caller must see.
+  }
+}
+
 /** The error for a timed-out `call` (`resource.method`). */
 function timeoutErrorFor(call: string, detail = ""): Error {
   return SDK_READS.has(call)
@@ -118,8 +143,11 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
  * next item. Items already fetched come back at once; a wait that needs the
  * next page takes as long as that page, so this is a per-page timeout.
  */
-function timedPages(source: AsyncIterable<unknown>, call: string) {
-  const onTimeout = (): Error => timeoutErrorFor(call, " (one page)");
+function timedPages(source: AsyncIterable<unknown>, call: string, notifyTimeout?: OnSdkTimeout) {
+  const onTimeout = (): Error => {
+    notify(notifyTimeout);
+    return timeoutErrorFor(call, " (one page)");
+  };
   const timed = {
     [Symbol.asyncIterator](): AsyncIterableIterator<unknown> {
       const pages = source[Symbol.asyncIterator]();
@@ -145,7 +173,11 @@ function timedPages(source: AsyncIterable<unknown>, call: string) {
 }
 
 /** `resource` with every method's result put under the timeout. */
-function timedResource<R extends object>(resource: R, resourceName: string): R {
+function timedResource<R extends object>(
+  resource: R,
+  resourceName: string,
+  onTimeout?: OnSdkTimeout
+): R {
   const methods = new Map<string, unknown>();
   return new Proxy(resource, {
     get(target, prop) {
@@ -156,8 +188,13 @@ function timedResource<R extends object>(resource: R, resourceName: string): R {
         const call = `${resourceName}.${prop}`;
         method = (...args: unknown[]): unknown => {
           const result: unknown = Reflect.apply(value, target, args);
-          if (isThenable(result)) return failAfterTimeout(result, () => timeoutErrorFor(call));
-          if (isAsyncIterable(result)) return timedPages(result, call);
+          if (isThenable(result)) {
+            return failAfterTimeout(result, () => {
+              notify(onTimeout);
+              return timeoutErrorFor(call);
+            });
+          }
+          if (isAsyncIterable(result)) return timedPages(result, call, onTimeout);
           return result;
         };
         methods.set(prop, method);
@@ -172,8 +209,12 @@ function timedResource<R extends object>(resource: R, resourceName: string): R {
  * the SDK client is created; see the header comment for what it can and
  * cannot do. The client's own methods (`getConfig`, `invalidateToken`) make
  * no request and pass straight through.
+ *
+ * `onTimeout`, when given, is called each time a call through the returned
+ * client is ended by the timeout, before that call rejects. It is not called
+ * for any other failure.
  */
-export function withSdkTimeouts<C extends object>(client: C): C {
+export function withSdkTimeouts<C extends object>(client: C, onTimeout?: OnSdkTimeout): C {
   const resources = new Map<string, object>();
   return new Proxy(client, {
     get(target, prop) {
@@ -183,7 +224,7 @@ export function withSdkTimeouts<C extends object>(client: C): C {
       if (!value || typeof value !== "object") return value;
       let resource = resources.get(prop);
       if (!resource) {
-        resource = timedResource(value, prop);
+        resource = timedResource(value, prop, onTimeout);
         resources.set(prop, resource);
       }
       return resource;
