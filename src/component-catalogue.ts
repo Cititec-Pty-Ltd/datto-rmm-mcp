@@ -134,6 +134,22 @@ export function cachedClient(key: string, create: () => DattoRmmClient): DattoRm
   return client;
 }
 
+/**
+ * Drops `client` from the cache, so the next `cachedClient` call for `key`
+ * builds a new one. Used when a call through `client` timed out (see
+ * sdk-timeout.ts). Only that very client is dropped: a second timeout on a
+ * client already replaced does nothing, so calls that time out together
+ * cause one new client, not one each.
+ */
+export function evictCachedClient(key: string, client: DattoRmmClient): void {
+  if (clientCache.get(key) === client) clientCache.delete(key);
+}
+
+/** How many SDK clients are cached. For tests. */
+export function cachedClientCountForTests(): number {
+  return clientCache.size;
+}
+
 /** Empties both caches. For tests. */
 export function clearCredentialCachesForTests(): void {
   catalogueCache.clear();

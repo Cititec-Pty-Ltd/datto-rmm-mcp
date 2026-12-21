@@ -31,6 +31,16 @@
   not cancelled: the tool call stops waiting and the answer, if one ever
   comes, is discarded.
 
+- **A timed-out SDK call no longer makes the following calls time out.** The
+  SDK client is cached per credential set and shares one token request
+  between its calls. When that request never answered, every later call on
+  the cached client waited on it and timed out after 30 s as well. A call
+  that times out now drops the client from the cache, so the next tool call
+  builds a new one with its own token request. The call that timed out still
+  fails with the same error and is not retried. Calls that time out together
+  cause one new client and one new token request. Ordinary API errors (404,
+  429, 403, a refused sign-in) do not drop the client.
+
 - **Cloudflare Workers entry point removed (Cititec fork).** `src/worker.ts`
   and `wrangler.json` are gone: the fork does not deploy it and it had no
   service-to-service authentication. See CITITEC-FORK.md.

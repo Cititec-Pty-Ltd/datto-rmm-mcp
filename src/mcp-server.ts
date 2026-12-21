@@ -36,6 +36,7 @@ import { PLATFORM_URLS, dattoApiGet, getDevicePatches, getSitePatches } from "./
 import {
   cachedClient,
   credentialCacheKey,
+  evictCachedClient,
   getComponentCatalogue,
   type CatalogueRead,
 } from "./component-catalogue.js";
@@ -173,22 +174,30 @@ function cacheKeyFor(creds: DattoCredentials): string {
  * The SDK client for this credential set, reused across tool calls so its
  * OAuth token is fetched once and refreshed near expiry, not on every call.
  * Every call made through it has the request timeout (see sdk-timeout.ts).
+ *
+ * A call that times out drops the client from the cache: if the request that
+ * hung was the SDK's token request, every later call on that client would
+ * wait on it and time out too. The next createClient() then builds a new
+ * client, which requests its own token. The timed-out call is not retried,
+ * and whoever already holds the old client keeps it for the rest of that
+ * tool call.
  */
 function createClient(creds: DattoCredentials): DattoRmmClient {
-  return cachedClient(
-    cacheKeyFor(creds),
-    () =>
-      withSdkTimeouts(
-        new DattoRmmClient({
-          apiKey: creds.apiKey,
-          apiSecretKey: creds.apiSecretKey,
-          platform: creds.platform,
-          // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
-          // when requests continue after one. Older SDKs retry 3 times by default.
-          rateLimit: { maxRetries: 0 },
-        })
-      )
-  );
+  const key = cacheKeyFor(creds);
+  return cachedClient(key, () => {
+    const client: DattoRmmClient = withSdkTimeouts(
+      new DattoRmmClient({
+        apiKey: creds.apiKey,
+        apiSecretKey: creds.apiSecretKey,
+        platform: creds.platform,
+        // Never retry a 429: Datto blocks the source IP (403, about 5 minutes)
+        // when requests continue after one. Older SDKs retry 3 times by default.
+        rateLimit: { maxRetries: 0 },
+      }),
+      () => evictCachedClient(key, client)
+    );
+    return client;
+  });
 }
 
 /** Environment warnings already logged, so each is reported once per process. */
@@ -1798,7 +1807,10 @@ export function createMcpServer(
           const result = await listDeviceJobs(
             creds,
             deviceUid,
-            (jobUid) => client.jobs.results(jobUid, deviceUid.trim()),
+            // The cached client is looked up for every job: a failed lookup does not
+            // end the listing, so after a timeout the next one must not go on using
+            // the client that timeout dropped.
+            (jobUid) => createClient(creds).jobs.results(jobUid, deviceUid.trim()),
             { since, until, name: jobName, max }
           );
           return {
