@@ -160,7 +160,7 @@ Write tools are sent to Datto exactly once: a 429, an IP block, a 5xx or a 401 i
 | `datto_get_job_results` | Get a quick job's result for a specific device | Yes |
 | `datto_get_job_stdout` | Get a quick job's captured stdout for a specific device | Yes |
 | `datto_get_job_stderr` | Get a quick job's captured stderr for a specific device | Yes |
-| `datto_list_device_jobs` | List recent job runs on a device (newest first, optional date window and name filter) to find a job UID for the job tools above. Needs the API user's Audit: View permission | Yes |
+| `datto_list_device_jobs` | List recent job runs on a device (newest first, optional date window and name filter) to find a job UID for the job tools above. Monitor and Software Management responses are listed apart, with their result (Datto's API does not give their output). Needs the API user's Audit: View permission | Yes |
 | `datto_list_activity_logs` | Search the account Activity Log: logins and other user activity, jobs, device moves, remote sessions. Filter by user (name or userId), entity, category, action, site, hostname and date range (default last 7 days, up to 180); continue with `nextCursor`. User activity needs the API user's Administrator security level | Yes |
 | `datto_get_device_audit` | Get device audit data (full or software only) | Yes |
 | `datto_list_device_software` | A device's audited software (name and version), every page read, optionally by name substring; continue with `nextOffset` | Yes |

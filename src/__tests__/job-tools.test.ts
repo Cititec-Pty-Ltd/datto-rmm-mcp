@@ -232,6 +232,9 @@ describe("datto_list_device_jobs", () => {
   const RECURRING = "dd3c5669-0000-4000-8000-00000000000a";
   const QUICK = "2e1101e5-0000-4000-8000-00000000000b";
   const ACTIVITY_PREFIX = `${DATTO_HOST}/api/v2/activity-logs?`;
+  /** The second activity-log request, for monitor and Software Management responses. */
+  const isResponseQuery = (url: string) => new URL(url).searchParams.get("actions") === "offline_task";
+  const noRows = () => jsonResponse({ pageDetails: { nextPageUrl: null }, activities: [] });
 
   // 2026-11-08T21:45:00Z and the same job's previous run a day earlier.
   const LATEST_RUN_S = 1794174300;
@@ -318,6 +321,7 @@ describe("datto_list_device_jobs", () => {
     let activityUrl = "";
     stubFetch((url) => {
       if (url.startsWith(ACTIVITY_PREFIX)) {
+        if (isResponseQuery(url)) return noRows();
         activityUrl = url;
         return jsonResponse({
           pageDetails: { count: 5, nextPageUrl: null },
@@ -461,6 +465,7 @@ describe("datto_list_device_jobs", () => {
         });
       }
       if (url.startsWith(ACTIVITY_PREFIX)) {
+        if (isResponseQuery(url)) return noRows();
         pages.push(url);
         return jsonResponse({
           pageDetails: { nextPageUrl: page2 },
@@ -483,6 +488,109 @@ describe("datto_list_device_jobs", () => {
     expect(out.jobs.map((j: { jobName: string }) => j.jobName)).toEqual(["Job 1", "Job 2", "Job 3"]);
     // A job whose result Datto no longer has is still listed.
     expect(out.jobs[0].statusNote).toMatch(/no stored result/);
+  });
+
+  // Shape of a live agent/offline_task row captured on 2026-12-23 (identifiers replaced).
+  function response(opts: {
+    id: number;
+    component: string;
+    dateS: number;
+    success?: boolean;
+    stdErr?: boolean;
+    software?: string;
+    device?: string;
+  }) {
+    return {
+      id: `r${opts.id}`,
+      entity: "DEVICE",
+      category: "agent",
+      action: "offline_task",
+      date: opts.dateS + 0.29,
+      deviceId: 2941912,
+      hostname: "CWS0001",
+      user: null,
+      details: JSON.stringify({
+        "device.hostname": "CWS0001",
+        "device.uid": opts.device ?? DEVICE,
+        entity: "device",
+        "event.action": "offline_task",
+        "event.category": "agent",
+        ...(opts.software ? { "managed_software.id": 6, "managed_software.name": opts.software } : {}),
+        "offline_task.component.id": 273938,
+        "offline_task.component.name": opts.component,
+        "offline_task.component.uid": "cac5c57e-0000-4000-8000-0000000000dd",
+        "offline_task.has_std_err": opts.stdErr ?? false,
+        "offline_task.has_std_out": true,
+        "offline_task.id": opts.id,
+        "offline_task.success": opts.success ?? true,
+        uid: "0119d0de-0000-4000-8000-0000000000ab",
+      }),
+      hasStdOut: false,
+      hasStdErr: false,
+    };
+  }
+
+  it("lists monitor and Software Management responses apart from jobs", async () => {
+    let responseUrl = "";
+    stubFetch((url) => {
+      if (url.startsWith(ACTIVITY_PREFIX)) {
+        if (!isResponseQuery(url)) return noRows();
+        responseUrl = url;
+        return jsonResponse({
+          pageDetails: { nextPageUrl: null },
+          activities: [
+            response({ id: 271316481, component: "Endpoint Management", dateS: LATEST_RUN_S, success: false, stdErr: true }),
+            response({ id: 1, component: "Other device", dateS: LATEST_RUN_S - 5, device: OTHER_DEVICE }),
+            response({ id: 270759241, component: "Google Chrome [WIN]", dateS: EARLIER_RUN_S, software: "Google Chrome" }),
+          ],
+        });
+      }
+      return undefined;
+    });
+
+    const window = { since: "2026-11-01T00:00:00Z", until: "2026-11-09T00:00:00Z" };
+    const out = JSON.parse(await resultText(await call("datto_list_device_jobs", { deviceUid: DEVICE, ...window })));
+    const q = new URL(responseUrl).searchParams;
+    expect(q.get("categories")).toBe("agent");
+    expect(q.get("from")).toBe(window.since);
+    expect(q.get("until")).toBe(window.until);
+    expect(q.get("searchQuery")).toBe(`device.uid : "${DEVICE}"`);
+
+    expect(out.returned).toBe(0);
+    expect(out.jobs).toEqual([]);
+    expect(out.responses).toEqual([
+      {
+        taskId: "271316481", source: "monitor_response", componentName: "Endpoint Management",
+        componentUid: "cac5c57e-0000-4000-8000-0000000000dd",
+        loggedAt: new Date((LATEST_RUN_S + 0.29) * 1000).toISOString(),
+        status: "Failure", hasStdOut: true, hasStdErr: true,
+      },
+      expect.objectContaining({ taskId: "270759241", source: "software_management", softwareName: "Google Chrome", status: "Success" }),
+    ]);
+    expect(out.notes.join(" ")).toMatch(/not available through the Datto RMM API/);
+
+    const filtered = JSON.parse(await resultText(await call("datto_list_device_jobs", { deviceUid: DEVICE, name: "CHROME" })));
+    expect(filtered.responses.map((r: { taskId: string }) => r.taskId)).toEqual(["270759241"]);
+
+    const capped = JSON.parse(await resultText(await call("datto_list_device_jobs", { deviceUid: DEVICE, max: 1 })));
+    expect(capped.responses).toHaveLength(1);
+    expect(capped.notes.join(" ")).toMatch(/Not every monitor/);
+  });
+
+  it("still returns the jobs when the responses cannot be read", async () => {
+    stubFetch((url) => {
+      if (url.startsWith(ACTIVITY_PREFIX)) {
+        return isResponseQuery(url)
+          ? jsonResponse({ error: "query failed" })
+          : jsonResponse({ pageDetails: { nextPageUrl: null }, activities: [activity({ jobUid: QUICK, jobName: "Quick", dateS: QUICK_RUN_S })] });
+      }
+      if (url.includes("/results/")) return result(QUICK, QUICK_RUN_S, "Quick component");
+      return undefined;
+    });
+    const out = JSON.parse(await resultText(await call("datto_list_device_jobs", { deviceUid: DEVICE })));
+    expect(out.returned).toBe(1);
+    expect(out.responses).toBeUndefined();
+    expect(out.notes.join(" ")).toMatch(/responses could not be read: .*query failed/);
   });
 
   it("refuses to send the token to a paging URL on another host", async () => {

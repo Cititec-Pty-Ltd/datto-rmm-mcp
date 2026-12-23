@@ -42,6 +42,16 @@
  * output was replaced; runs that can't be matched (including two deployments
  * too close together to tell apart) say the outcome is unknown. Neither
  * borrows the latest run's outcome.
+ *
+ * RESPONSES. A component that a monitor runs as its response, or that Software
+ * Management runs, is not a job: it has no jobUid. The activity log records it
+ * as category `agent`, action `offline_task` (checked live, 2026-12-23) with
+ * `offline_task.id`, `.success`, `.has_std_out`, `.has_std_err` and
+ * `.component.name`/`.uid`, plus `managed_software.name` for Software
+ * Management. `offline_task.id` equals the `actionReference` of a COMPONENT
+ * entry in the alert's `responseActions`. The API has no endpoint for its
+ * output (the job stdout/stderr endpoints return 404 for that id and for the
+ * row's uid), so these are listed apart, in `responses`.
  */
 
 import type { DattoCredentials } from "./mcp-server.js";
@@ -142,12 +152,30 @@ export interface DeviceJobRun {
   startedBy?: string;
 }
 
+/** A component run that was not a job: a monitor's response, or Software Management. */
+export interface DeviceResponseRun {
+  /** Matches `actionReference` in the alert's `responseActions`. Not a jobUid. */
+  taskId: string;
+  source: "monitor_response" | "software_management";
+  componentName?: string;
+  componentUid?: string;
+  /** Software Management only: the managed application. */
+  softwareName?: string;
+  /** Activity-log time, ISO 8601. */
+  loggedAt?: string;
+  status?: "Success" | "Failure";
+  hasStdOut?: boolean;
+  hasStdErr?: boolean;
+}
+
 export interface DeviceJobsResult {
   deviceUid: string;
   since: string;
   until: string;
   returned: number;
   jobs: DeviceJobRun[];
+  /** Newest first, at most `max`; left out when there are none. */
+  responses?: DeviceResponseRun[];
   notes?: string[];
 }
 
@@ -233,6 +261,64 @@ function isNotFound(error: unknown): boolean {
     error !== null &&
     (error as { statusCode?: unknown }).statusCode === 404
   );
+}
+
+function bool(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+/**
+ * Component runs on the device that were not jobs (see RESPONSES above),
+ * newest first. `truncated` says rows may be missing: `max` or the page cap
+ * was reached.
+ */
+async function listResponses(
+  creds: DattoCredentials,
+  uid: string,
+  window: { from: string; until: string },
+  max: number,
+  nameFilter: string | undefined
+): Promise<{ responses: DeviceResponseRun[]; truncated: boolean }> {
+  const query = new URLSearchParams({
+    categories: "agent",
+    actions: "offline_task",
+    entities: "device",
+    order: "desc",
+    size: String(PAGE_SIZE),
+    from: window.from,
+    until: window.until,
+    searchQuery: `device.uid : "${uid}"`,
+  });
+  const responses: DeviceResponseRun[] = [];
+  let next: string | null | undefined = `/v2/activity-logs?${query.toString()}`;
+  for (let pages = 0; next && pages < MAX_PAGES; pages++) {
+    const page: ActivityLogsPage = await dattoApiGet<ActivityLogsPage>(creds, next);
+    if (page.error) throw new Error(`Datto RMM activity log error: ${page.error}`);
+    for (const row of page.activities ?? []) {
+      const details = parseDetails(row.details);
+      const id = details?.["offline_task.id"];
+      if (!details || (typeof id !== "number" && !str(id)) || str(details["device.uid"]) !== uid) continue;
+      const componentName = str(details["offline_task.component.name"]);
+      const softwareName = str(details["managed_software.name"]);
+      if (nameFilter && ![componentName, softwareName].some((n) => n?.toLowerCase().includes(nameFilter))) continue;
+      if (responses.length >= max) return { responses, truncated: true };
+      const timeMs = activityTimeMs(row.date);
+      const success = bool(details["offline_task.success"]);
+      responses.push({
+        taskId: String(id),
+        source: softwareName ? "software_management" : "monitor_response",
+        componentName,
+        componentUid: str(details["offline_task.component.uid"]),
+        softwareName,
+        loggedAt: timeMs !== undefined ? new Date(timeMs).toISOString() : undefined,
+        status: success === undefined ? undefined : success ? "Success" : "Failure",
+        hasStdOut: bool(details["offline_task.has_std_out"]),
+        hasStdErr: bool(details["offline_task.has_std_err"]),
+      });
+    }
+    next = page.pageDetails?.nextPageUrl;
+  }
+  return { responses, truncated: Boolean(next) };
 }
 
 interface Candidate {
@@ -511,6 +597,34 @@ export async function listDeviceJobs(
       `Incomplete search: ${uncheckedByFilter.size} job(s) whose name didn't match could not be checked against the component-name filter because their results lookup failed or hit the per-call limit. Retry, or narrow since/until.`
     );
   }
+  // Best effort: the job list stands on its own, so a failure here is a note.
+  // A rate limit still ends the call, as it does above.
+  let responses: DeviceResponseRun[] = [];
+  try {
+    const listed = await listResponses(
+      creds,
+      uid,
+      { from: toApiDate(since), until: toApiDate(until) },
+      max,
+      nameFilter
+    );
+    responses = listed.responses;
+    if (listed.truncated) {
+      notes.push("Not every monitor or Software Management response in the window is listed. Raise max or narrow since/until.");
+    }
+  } catch (error) {
+    const rateLimit = settleRateLimit(error);
+    if (rateLimit !== undefined) throw rateLimit;
+    notes.push(
+      `Monitor and Software Management responses could not be read: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (responses.some((r) => r.hasStdOut || r.hasStdErr)) {
+    notes.push(
+      "The output of a response is not available through the Datto RMM API, and its taskId is not a jobUid. Open the device in the Datto RMM web UI (portalUrl in datto_get_device) to read it, or run the component as a quick job, whose output the job tools can read."
+    );
+  }
+
   if (jobs.length === 0 && uncheckedByFilter.size === 0) {
     notes.push(
       nameFilter
@@ -525,6 +639,7 @@ export async function listDeviceJobs(
     until: toApiDate(until),
     returned: jobs.length,
     jobs,
+    ...(responses.length > 0 ? { responses } : {}),
     ...(notes.length > 0 ? { notes } : {}),
   };
 }

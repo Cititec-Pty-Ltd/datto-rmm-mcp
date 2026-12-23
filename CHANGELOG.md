@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Added
+
+- **Monitor responses in `datto_list_device_jobs`.** A component run by a
+  monitor as its response, or by Software Management, is not a job and was left
+  out. These runs are now listed apart in `responses`, with the component, time,
+  result and whether there was output. Datto's API has no endpoint for that
+  output, so a note says where to read it. The call makes one more activity-log
+  request; if that request fails, the jobs are still returned with a note.
+
 ### Security
 
 - **`datto_run_quickjob` now requires `siteUid`.** The site was optional, so a
