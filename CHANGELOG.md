@@ -131,6 +131,7 @@
 
 ### Fixed
 
+- An ordinary HTTP 403 is no longer reported as the rate-limit IP block when another request starts the cooldown while its body is being read, or before the error is reported. A 403 whose body cannot be read keeps its status.
 - **The alert card shows "Resolved" only when the alert was resolved.** It
   used to say so whenever `datto_resolve_alert` answered, including when Datto
   refused the change or a gateway only queued it for approval. The card now
