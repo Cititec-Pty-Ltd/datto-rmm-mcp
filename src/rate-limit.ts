@@ -128,6 +128,8 @@ interface ErrorShape {
   name?: unknown;
   cooldownMs?: unknown;
   presumed?: unknown;
+  /** false: already decided not to be a rate limit when the response arrived. */
+  rateLimited?: unknown;
   message?: unknown;
   response?: unknown;
 }
@@ -170,11 +172,15 @@ function isConfirmedRateLimit(e: ErrorShape): boolean {
  * versions needn't match. A bare 403 counts while the cooldown after a 429
  * or a confirmed block is running (see noteRateLimited), and not otherwise;
  * so does an SDK "IP blocked" 403 whose body does not mention a rate limit.
+ * A direct call records its decision when the 403 arrives (`rateLimited`). The
+ * SDK does not say when its response arrived, so an SDK error is judged when it
+ * is delivered.
  */
 export function isRateLimitError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const e = error as ErrorShape;
   if (e instanceof DattoIpBlockedError) return true;
+  if (e.rateLimited === false) return false;
   return isConfirmedRateLimit(e) || (e.statusCode === 403 && ipBlockSuspected());
 }
 
@@ -199,7 +205,10 @@ export function isConfirmedRateLimitError(error: unknown): boolean {
 export function settleRateLimit(error: unknown): unknown {
   if (typeof error !== "object" || error === null) return undefined;
   const e = error as ErrorShape;
-  if (e instanceof DattoIpBlockedError || isConfirmedRateLimit(e)) return error;
+  if (e instanceof DattoIpBlockedError) return error;
+  // Already judged when the response arrived: a cooldown that started since does not change it.
+  if (e.rateLimited === false) return undefined;
+  if (isConfirmedRateLimit(e)) return error;
   if (e.statusCode !== 403 || !ipBlockSuspected()) return undefined;
   const detail = typeof e.message === "string" ? e.message : String(error);
   return new DattoIpBlockedError(detail, IP_BLOCK_WAIT_SECONDS, true);
