@@ -50,6 +50,9 @@ RUN addgroup -g 1001 -S datto && \
 # Set working directory
 WORKDIR /app
 
+# Apache-2.0 asks that anyone who gets the image also gets the licence.
+COPY LICENSE ./
+
 # Copy package files and built application from builder stage
 COPY package*.json ./
 COPY --from=builder /app/dist ./dist
@@ -92,17 +95,17 @@ ARG COMMIT_SHA="unknown"
 ARG BUILD_DATE="unknown"
 
 # OCI labels for metadata
-LABEL maintainer="engineering@wyre.ai"
+LABEL maintainer="Cititec Pty Ltd"
 LABEL version="${VERSION}"
 LABEL description="Datto RMM MCP Server - Model Context Protocol server for Datto RMM"
 LABEL org.opencontainers.image.title="datto-rmm-mcp"
-LABEL org.opencontainers.image.description="Model Context Protocol server for Datto RMM integration"
+LABEL org.opencontainers.image.description="Model Context Protocol server for Datto RMM integration (Cititec fork of WYRE-AI/datto-rmm-mcp)"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.created="${BUILD_DATE}"
 LABEL org.opencontainers.image.revision="${COMMIT_SHA}"
 LABEL org.opencontainers.image.source="https://github.com/Cititec-Pty-Ltd/datto-rmm-mcp"
 LABEL org.opencontainers.image.documentation="https://github.com/Cititec-Pty-Ltd/datto-rmm-mcp/blob/main/README.md"
 LABEL org.opencontainers.image.url="https://github.com/Cititec-Pty-Ltd/datto-rmm-mcp/pkgs/container/datto-rmm-mcp"
-LABEL org.opencontainers.image.vendor="Wyre Technology"
+LABEL org.opencontainers.image.vendor="Cititec Pty Ltd"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL io.modelcontextprotocol.server.name="io.github.WYRE-AI/datto-rmm-mcp"
