@@ -18,6 +18,7 @@
  * any customer's brand. No injection = neutral card with no brand identity.
  */
 import { App } from "@modelcontextprotocol/ext-apps";
+import { resolveOutcome, type ResolveOutcome } from "../src/resolve-outcome.js";
 
 interface Brand {
   name?: string;
@@ -129,25 +130,44 @@ function render(a: AlertCard): void {
   if (a.canResolve) {
     const btn = el("button", "btn", "Resolve alert") as HTMLButtonElement;
     btn.id = "resolve-btn";
+    const note = el("span", "actions__note");
+    note.setAttribute("role", "status");
     btn.addEventListener("click", async () => {
       if (!current?.canResolve) return;
       btn.disabled = true;
       btn.textContent = "Resolving…";
+      note.textContent = "";
+      let outcome: ResolveOutcome = "unknown";
       try {
         // The card already holds the alert UID — resolving is the one write
         // action this card exposes.
-        await app.callServerTool({
+        const result = await app.callServerTool({
           name: "datto_resolve_alert",
           arguments: { alertUid: current.alertUid },
         });
+        outcome = resolveOutcome(result);
+      } catch {
+        /* no reply: the outcome stays unknown */
+      }
+      if (outcome === "resolved") {
         current = { ...current, status: "Resolved", canResolve: false };
         render(current);
-      } catch {
-        btn.disabled = false;
-        btn.textContent = "Resolve alert";
+        return;
       }
+      if (outcome === "pending") {
+        // The button stays off: another click would ask for a second approval.
+        btn.textContent = "Approval requested";
+        note.textContent = "The alert stays open until an administrator approves this.";
+        return;
+      }
+      btn.disabled = false;
+      btn.textContent = "Resolve alert";
+      note.textContent =
+        outcome === "not_done"
+          ? "Not resolved. Nothing was sent to Datto RMM."
+          : "Could not confirm the alert was resolved. Check it in Datto RMM before trying again.";
     });
-    actions = el("div", "actions", btn);
+    actions = el("div", "actions", btn, note);
   }
 
   const body = el(

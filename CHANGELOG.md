@@ -131,6 +131,12 @@
 
 ### Fixed
 
+- **The alert card shows "Resolved" only when the alert was resolved.** It
+  used to say so whenever `datto_resolve_alert` answered, including when Datto
+  refused the change or a gateway only queued it for approval. The card now
+  keeps the alert open and says whether approval was requested, nothing was
+  sent, or the outcome is unknown.
+
 - **Datto's IP block is recognised on direct calls too (from WYRE-AI/datto-rmm-mcp#114).** A 403 counts as the rate-limit IP block when its body mentions a rate limit ("blocked" alone does not count), or when it arrives in the cooldown after a 429 or a confirmed block; only a 429 or a confirmed block starts or renews that cooldown. This applies to every tool: the direct-API reads (`datto_get_device_patches`, `datto_get_site_patches`, `datto_list_device_jobs`, `datto_list_activity_logs`, `datto_list_device_software`, `datto_list_device_filters`, `datto_site_hardware`) and the token request now detect it themselves, and any tool's 403 during the cooldown is reported as `rate_limited`. Any other 403 is reported as `HTTP 403 Forbidden` plus Datto's message. An unrepresentable `Retry-After` (say `1e+21`) is treated as absent, and a stated wait below 1 s is reported as 1 s.
 
 - **HTTP 429 is never retried.** Datto RMM blocks the source IP (403, about 5 minutes) when requests continue after a 429, and the SDK client retried a 429 three times by default. The client is now created with `rateLimit: { maxRetries: 0 }`, the direct patches calls report a 429 without retrying, and `datto_list_device_jobs` stops at the first 429 instead of looking up the remaining jobs. Rate-limit tool errors now say `HTTP 429` (or `HTTP 403` for an IP block) and `Try again in N s.` (the `Retry-After` where the call reads it, otherwise 60 s, or the 300 s block). The tool error also carries `structuredContent: { error_type: "rate_limited", retry_after_seconds: N }` with the same N (at least 1), so clients and monitors can key off the field.
