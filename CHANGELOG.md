@@ -11,6 +11,10 @@
 
 ### Security
 
+- **Alpine packages are upgraded when the image is built.** The `node:26-alpine`
+  base image still ships busybox 1.38.0-r9, which has CVE-2026-124747 (high) and
+  three lesser CVEs. The build now installs the current Alpine fixes.
+
 - **`datto_run_quickjob` now requires `siteUid`.** The site was optional, so a
   quick job could be requested by device UID alone. `siteUid` is now a required
   argument, checked with the other arguments before any request is sent. The
