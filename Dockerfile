@@ -43,6 +43,9 @@ RUN echo "@wyre-ai:registry=https://npm.pkg.github.com" > .npmrc && \
 # Production stage
 FROM node:26-alpine AS production
 
+# Pull the latest Alpine package fixes (e.g. busybox, CVE-2026-124747), which the base image can lag behind
+RUN apk -U upgrade --no-cache
+
 # Create a non-root user for security
 RUN addgroup -g 1001 -S datto && \
     adduser -S datto -u 1001 -G datto
