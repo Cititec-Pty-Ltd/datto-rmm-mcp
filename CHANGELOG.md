@@ -19,6 +19,11 @@
 - **Activity log details hide secrets.** Values in `datto_list_activity_logs`
   `details` whose name looks like a credential (password, secret, token, API key
   and similar), and UDF values, are returned as `[hidden]`.
+- **Multi-line and quoted secrets are hidden whole.** In activity log text, a
+  secret over several lines, such as a private key, was hidden on its first line
+  only. A quoted value that holds an escaped or doubled quote was hidden only up
+  to that quote, there and for hidden UDFs. Unquoted secrets in activity log text
+  are now hidden to the end of the text.
 
 - **Alpine packages are upgraded when the image is built.** The `node:26-alpine`
   base image still ships busybox 1.38.0-r9, which has CVE-2026-124747 (high) and
