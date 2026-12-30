@@ -11,7 +11,7 @@ import {
   MIN_BUDGET_MS,
 } from "../site-hardware.js";
 import { DattoIpBlockedError, DattoRateLimitedError, rateLimitDetails, resetRateLimitState } from "../rate-limit.js";
-import { deviceListView, dropEmptyUdfs, hiddenUdfKeys, redactUdfs, HIDDEN } from "../udf-redact.js";
+import { dropEmptyUdfs, hiddenUdfKeys, redactToolResult, HIDDEN } from "../udf-redact.js";
 
 function devices(n: number) {
   return Array.from({ length: n }, (_, i) => ({
@@ -999,26 +999,29 @@ describe("siteHardwareConfig", () => {
   });
 });
 
+const hide = <T,>(value: T, keys: Set<string>): T => redactToolResult({ structuredContent: value }, keys).structuredContent as T;
+
 describe("hidden UDFs", () => {
   it("reads DATTO_HIDDEN_UDFS: numbers or udfN, commas or spaces, 1-300 only", () => {
-    expect([...hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3, udf4 28;x 0 301" })].sort()).toEqual(["udf28", "udf3", "udf4"]);
-    expect(hiddenUdfKeys({}).size).toBe(0);
+    expect([...hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3, udf4 28;300" })].sort()).toEqual(["udf28", "udf3", "udf300", "udf4"]);
+    for (const none of [undefined, "", " ", "none", "None"]) expect(hiddenUdfKeys({ DATTO_HIDDEN_UDFS: none }).size).toBe(0);
+    for (const bad of ["3,x", "0", "301", "3,none"]) expect(() => hiddenUdfKeys({ DATTO_HIDDEN_UDFS: bad })).toThrow(/not valid/);
   });
 
   it("hides listed UDFs that have a value, in a device and in a list, without changing the input", () => {
     const device = { hostname: "A", udf: { udf3: "KEY-1", udf4: null, udf5: "keep", udf28: "pw" } };
     const keys = hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3,4,28" });
-    const one = redactUdfs(device, keys);
+    const one = hide(device, keys);
     expect(one.udf).toEqual({ udf3: HIDDEN, udf4: null, udf5: "keep", udf28: HIDDEN });
     expect(device.udf.udf3).toBe("KEY-1");
-    const list = redactUdfs([device, { hostname: "B" }], keys);
+    const list = hide<unknown[]>([device, { hostname: "B" }], keys);
     expect((list[0] as typeof device).udf.udf28).toBe(HIDDEN);
     expect(list[1]).toEqual({ hostname: "B" });
   });
 
   it("changes nothing when no UDFs are listed", () => {
     const device = { udf: { udf3: "KEY-1" } };
-    expect(redactUdfs(device, new Set())).toBe(device);
+    expect(hide(device, new Set())).toBe(device);
   });
 });
 
@@ -1031,9 +1034,9 @@ describe("empty UDFs in device lists", () => {
     expect(device.udf.udf1).toBeNull();
   });
 
-  it("hides secret UDFs before trimming, and a device with no UDF values keeps an empty udf object", () => {
+  it("still shows a hidden UDF as set after trimming, and a device with no UDF values keeps an empty udf object", () => {
     const keys = hiddenUdfKeys({ DATTO_HIDDEN_UDFS: "3" });
-    const view = deviceListView({ count: 2, devices: [{ udf: { udf3: "KEY", udf5: null } }, { udf: { udf3: null } }] }, keys);
+    const view = hide(dropEmptyUdfs({ count: 2, devices: [{ udf: { udf3: "KEY", udf5: null } }, { udf: { udf3: null } }] }), keys);
     expect(view.devices).toEqual([{ udf: { udf3: HIDDEN } }, { udf: {} }]);
   });
 
