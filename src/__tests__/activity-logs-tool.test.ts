@@ -91,6 +91,26 @@ function page(activities: unknown[], nextPageUrl: string | null = null) {
 }
 
 describe("datto_list_activity_logs", () => {
+  it("hides credential-like and UDF values in details", async () => {
+    stubFetch((url) =>
+      url.startsWith(PREFIX)
+        ? page([
+            row(1, ALEX, { details: JSON.stringify({ "job.name": "Example", "variable.name": "AdminPassword", "variable.value": "example-secret", udf3: "example-secret" }) }),
+            row(2, ALEX, { details: "changed: password=example-secret" }),
+          ])
+        : undefined
+    );
+    const out = await result(await call("datto_list_activity_logs", {}));
+    expect(JSON.stringify(out)).not.toContain("example-secret");
+    expect(out.activities[0].details).toEqual({
+      "job.name": "Example",
+      "variable.name": "AdminPassword",
+      "variable.value": "[hidden]",
+      udf3: "[hidden]",
+    });
+    expect(out.activities[1].details).toBe("changed: password=[hidden]");
+  });
+
   it("sends a 7-day window, newest first, and returns compact rows with a summary", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-20T00:00:00Z"));

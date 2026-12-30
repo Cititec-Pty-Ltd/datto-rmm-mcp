@@ -67,7 +67,7 @@ import {
   SITE_DEVICE_LIST_LIMIT,
   type BeforeSend,
 } from "./site-hardware.js";
-import { deviceListView, hiddenUdfKeys, redactUdfs } from "./udf-redact.js";
+import { dropEmptyUdfs, hiddenUdfKeys, redactToolResult } from "./udf-redact.js";
 import {
   WriteValidationError,
   dattoApiWrite,
@@ -1302,11 +1302,19 @@ export function createMcpServer(
       };
     }
 
+    // An invalid DATTO_HIDDEN_UDFS stops every tool before any request is sent.
+    let hiddenUdfs: Set<string>;
+    try {
+      hiddenUdfs = hiddenUdfKeys();
+    } catch (error) {
+      return { content: [{ type: "text", text: `Error: ${(error as Error).message}` }], isError: true };
+    }
+
     const client = createClient(creds);
 
-    // Every branch below returns raw tool output; wrapping happens once,
-    // after this IIFE settles, via applyUntrustedContentMarkers — see
-    // untrusted-content.ts for why and for which tools.
+    // Every branch below returns raw tool output. Hidden UDFs are removed and
+    // the wrapping is added once, after this IIFE settles: see udf-redact.ts,
+    // and untrusted-content.ts for why and for which tools.
     const result = await (async (): Promise<ToolResultLike> => {
       try {
       switch (name) {
@@ -1321,18 +1329,18 @@ export function createMcpServer(
           if (params.filterId !== undefined) {
             const filterId = requireFilterId(params.filterId);
             const { devices, truncated } = await listDevicesByFilter(creds, filterId, max, siteUid?.trim() || undefined);
-            const redacted = deviceListView(devices);
+            const listed = dropEmptyUdfs(devices);
             // Normally the same bare array as the unfiltered list. Past the
             // page cap (thousands of devices) the result says so rather than
             // silently returning fewer than were asked for.
             const payload = truncated
               ? {
-                  devices: redacted,
+                  devices: listed,
                   notes: [
                     `Stopped after ${truncated.read} of ${truncated.totalCount ?? "more"} matching devices (the per-call page limit). Narrow the filter or add siteUid to see the rest.`,
                   ],
                 }
-              : redacted;
+              : listed;
             return {
               content: [{ type: "text", text: JSON.stringify(payload) }],
             };
@@ -1370,7 +1378,7 @@ export function createMcpServer(
 
           return {
             content: [
-              { type: "text", text: JSON.stringify(deviceListView(devices ?? [])) },
+              { type: "text", text: JSON.stringify(dropEmptyUdfs(devices ?? [])) },
             ],
           };
         }
@@ -1426,7 +1434,7 @@ export function createMcpServer(
               {
                 type: "text",
                 text: JSON.stringify(
-                  { count: devices.length, devices: deviceListView(devices) },
+                  { count: devices.length, devices: dropEmptyUdfs(devices) },
                   null,
                   2
                 ),
@@ -1438,10 +1446,9 @@ export function createMcpServer(
         case "datto_get_device": {
           const { deviceUid } = args as { deviceUid: string };
           const device = await client.devices.get(deviceUid);
-          // UDFs named in DATTO_HIDDEN_UDFS (licence keys, passwords, ...) are hidden.
           return {
             content: [
-              { type: "text", text: JSON.stringify(redactUdfs(device ?? {}, hiddenUdfKeys())) },
+              { type: "text", text: JSON.stringify(device ?? {}) },
             ],
           };
         }
@@ -1659,7 +1666,7 @@ export function createMcpServer(
         case "datto_set_device_udf": {
           const input = onlyKeys(args, ["deviceUid", "udfs"]);
           const deviceUid = requireUid(input.deviceUid, "deviceUid");
-          const body = validateUdfUpdate(input.udfs, hiddenUdfKeys());
+          const body = validateUdfUpdate(input.udfs, hiddenUdfs);
           await getDeviceForWrite(client, deviceUid);
           await dattoApiWrite(
             creds,
@@ -1972,7 +1979,7 @@ Partial result:
       }
     })();
 
-    return applyUntrustedContentMarkers(name, result);
+    return applyUntrustedContentMarkers(name, redactToolResult(result, hiddenUdfs));
   });
 
   return server;

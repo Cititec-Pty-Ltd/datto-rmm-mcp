@@ -11,6 +11,15 @@
 
 ### Security
 
+- **Hidden UDFs are hidden in every tool result.** `DATTO_HIDDEN_UDFS` applied
+  only to device results. It now covers alerts, audits, resolve responses, job
+  output and error text too, in one place that every result passes through. An
+  entry that is not a UDF number (1-300, or `none`) now stops every tool until
+  it is fixed; it used to be ignored, which could show a field meant to be hidden.
+- **Activity log details hide secrets.** Values in `datto_list_activity_logs`
+  `details` whose name looks like a credential (password, secret, token, API key
+  and similar), and UDF values, are returned as `[hidden]`.
+
 - **Alpine packages are upgraded when the image is built.** The `node:26-alpine`
   base image still ships busybox 1.38.0-r9, which has CVE-2026-124747 (high) and
   three lesser CVEs. The build now installs the current Alpine fixes.
